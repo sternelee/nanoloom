@@ -8,4 +8,5 @@ pub fn view(a: *App, c: *ui.Context) void {
         .home => @import("view_home.zig").view(c, a),
         .editor => @import("view_editor.zig").view(c, a),
     }
+    @import("view_s3.zig").dialog(c, a);
 }

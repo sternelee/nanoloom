@@ -12,6 +12,8 @@ const Project = @import("project.zig").Project;
 const Player = @import("player.zig").Player;
 const Export = @import("export.zig").Export;
 const bar = @import("view_bar.zig");
+const s3_mod = @import("s3.zig");
+const ui = nanoui.ui;
 
 extern "c" fn time(t: ?*i64) i64;
 
@@ -55,6 +57,20 @@ pub const App = struct {
     /// The last export's file, or why it failed.
     exported: ?[]const u8 = null,
     export_failed: ?[]const u8 = null,
+    /// S3-compatible storage settings, and the upload of the export.
+    s3: s3_mod.Config = undefined,
+    s3_open: bool = false,
+    s3_message: ?[]const u8 = null,
+    s3_endpoint: ui.TextBuffer = .{},
+    s3_region: ui.TextBuffer = .{},
+    s3_bucket: ui.TextBuffer = .{},
+    s3_access: ui.TextBuffer = .{},
+    s3_secret: ui.TextBuffer = .{},
+    s3_prefix: ui.TextBuffer = .{},
+    uploading: bool = false,
+    uploaded: bool = false,
+    upload_status: ?[]const u8 = null,
+    upload_ok: bool = false,
     recorder: capture.Recorder,
     displays: [8]capture.Display = undefined,
     display_count: usize = 0,
@@ -80,6 +96,7 @@ pub const App = struct {
             .art = .{ .gpa = gpa },
             .recorder = .{ .gpa = gpa, .io = io },
         };
+        a.s3 = s3_mod.Config.load(gpa, io, home) catch try s3_mod.Config.init(gpa);
         a.reload();
         return a;
     }
@@ -88,6 +105,15 @@ pub const App = struct {
         a.closeProject();
         if (a.exporting) |e| e.deinit();
         if (a.exported) |p| a.gpa.free(p);
+        if (a.upload_status) |p| a.gpa.free(p);
+        if (a.s3_message) |p| a.gpa.free(p);
+        a.s3_endpoint.deinit();
+        a.s3_region.deinit();
+        a.s3_bucket.deinit();
+        a.s3_access.deinit();
+        a.s3_secret.deinit();
+        a.s3_prefix.deinit();
+        a.s3.deinit(a.gpa);
         a.freeThumbs();
         for (a.wall_thumbs) |w| if (w) |pic| a.gpa.free(pic.bgra);
         a.recorder.deinit();
@@ -148,6 +174,8 @@ pub const App = struct {
         const out = std.fs.path.join(a.gpa, &.{ p.dir, "export.mp4" }) catch return;
         defer a.gpa.free(out);
         a.export_failed = null;
+        a.uploaded = false;
+        a.setUploadStatus("", .{});
         a.exporting = Export.start(a.gpa, p, out, 1080) catch {
             a.export_failed = "The export could not start.";
             return;
@@ -199,6 +227,114 @@ pub const App = struct {
         for (p.zooms.items) |*z| z.scale = p.style.zoom;
         p.changed();
         a.presets_open = false;
+    }
+
+    /// Opens the S3 settings dialog with the saved values.
+    pub fn openS3Settings(a: *App) void {
+        a.s3_endpoint.set(a.s3.endpoint);
+        a.s3_region.set(a.s3.region);
+        a.s3_bucket.set(a.s3.bucket);
+        a.s3_access.set(a.s3.access_key);
+        a.s3_secret.set(a.s3.secret_key);
+        a.s3_prefix.set(a.s3.prefix);
+        a.setS3Message("", .{});
+        a.s3_open = true;
+        a.redraw();
+    }
+
+    fn setS3Message(a: *App, comptime fmt: []const u8, args: anytype) void {
+        if (a.s3_message) |old| a.gpa.free(old);
+        a.s3_message = if (fmt.len == 0) null else std.fmt.allocPrint(a.gpa, fmt, args) catch null;
+    }
+
+    fn setUploadStatus(a: *App, comptime fmt: []const u8, args: anytype) void {
+        if (a.upload_status) |old| a.gpa.free(old);
+        a.upload_status = if (fmt.len == 0) null else std.fmt.allocPrint(a.gpa, fmt, args) catch null;
+    }
+
+    /// Saves the dialog's fields. Blank clears the configuration; a partial
+    /// one is refused and the dialog stays open.
+    pub fn saveS3Settings(a: *App) bool {
+        const ep = std.mem.trim(u8, a.s3_endpoint.text(), " \t\r\n");
+        const region = std.mem.trim(u8, a.s3_region.text(), " \t\r\n");
+        const bucket = std.mem.trim(u8, a.s3_bucket.text(), " \t\r\n");
+        const access = std.mem.trim(u8, a.s3_access.text(), " \t\r\n");
+        const secret = std.mem.trim(u8, a.s3_secret.text(), " \t\r\n");
+        const prefix = std.mem.trim(u8, a.s3_prefix.text(), " \t\r\n");
+        const all_blank = ep.len == 0 and bucket.len == 0 and access.len == 0 and secret.len == 0;
+        const complete = ep.len > 0 and bucket.len > 0 and access.len > 0 and secret.len > 0;
+        if (!all_blank and !complete) {
+            a.setS3Message("Fill in the endpoint, bucket, access key and secret key (or clear them all).", .{});
+            a.redraw();
+            return false;
+        }
+        var next = s3_mod.Config.fromText(a.gpa, ep, region, bucket, access, secret, prefix) catch return false;
+        next.save(a.gpa, a.io, a.home) catch |err| {
+            next.deinit(a.gpa);
+            a.setS3Message("The settings could not be saved: {s}", .{@errorName(err)});
+            a.redraw();
+            return false;
+        };
+        a.s3.deinit(a.gpa);
+        a.s3 = next;
+        a.setS3Message("", .{});
+        a.uploaded = false;
+        a.setUploadStatus("", .{});
+        a.s3_open = false;
+        a.redraw();
+        return true;
+    }
+
+    /// Uploads the last export to S3 under the recording's name.
+    pub fn startUpload(a: *App) void {
+        if (a.uploading) return;
+        if (!a.s3.configured()) {
+            a.openS3Settings();
+            return;
+        }
+        const p = a.project orelse return;
+        const path = a.exported orelse return;
+        const data = std.Io.Dir.cwd().readFileAlloc(a.io, path, a.gpa, .limited(2 << 30)) catch {
+            a.upload_ok = false;
+            a.setUploadStatus("Could not read the export.", .{});
+            a.redraw();
+            return;
+        };
+        defer a.gpa.free(data);
+        const base = std.fs.path.basename(p.dir);
+        const file_name = std.fmt.allocPrint(a.gpa, "{s}.mp4", .{base}) catch return;
+        defer a.gpa.free(file_name);
+        const key = s3_mod.objectKey(a.gpa, a.s3.prefix, file_name) catch return;
+        defer a.gpa.free(key);
+        var prepared = s3_mod.prepare(a.gpa, &a.s3, key, data, time(null)) catch {
+            a.upload_ok = false;
+            a.setUploadStatus("Could not sign the upload.", .{});
+            a.redraw();
+            return;
+        };
+        defer prepared.deinit();
+        a.uploading = true;
+        a.uploaded = false;
+        a.upload_ok = false;
+        a.setUploadStatus("Uploading to S3…", .{});
+        nanoui.http.fetch(a.gpa, prepared.req, a, uploadDone);
+        a.redraw();
+    }
+
+    fn uploadDone(a: *App, r: nanoui.http.Response) void {
+        a.uploading = false;
+        if (r.status >= 200 and r.status < 300) {
+            a.uploaded = true;
+            a.upload_ok = true;
+            a.setUploadStatus("Uploaded to S3", .{});
+        } else if (r.status == 0) {
+            a.upload_ok = false;
+            a.setUploadStatus("Upload failed: {s}", .{if (r.err.len > 0) r.err else "no answer"});
+        } else {
+            a.upload_ok = false;
+            a.setUploadStatus("Upload failed (HTTP {d})", .{r.status});
+        }
+        a.redraw();
     }
 
     pub fn showExport(a: *App) void {

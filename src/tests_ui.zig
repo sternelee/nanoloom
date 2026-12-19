@@ -100,6 +100,12 @@ test "the library, the editor, a split and an export, through the views" {
     t.settle(0.1);
     try std.testing.expect(t.hasText("Export finished"));
     try std.Io.Dir.cwd().access(io, dir ++ "/export.mp4", .{});
+    // With S3 configured, the finished export offers an upload.
+    const cfg = try @import("s3.zig").Config.fromText(gpa, "https://s3.us-west-2.amazonaws.com", "us-west-2", "my-takes", "AKIAEXAMPLE", "secret-example", "");
+    a.s3.deinit(gpa);
+    a.s3 = cfg;
+    t.settle(0.1);
+    try std.testing.expect(t.hasText("Upload to S3"));
 
     // Back to the library: the edits were saved.
     try t.clickText("Library");
@@ -170,4 +176,52 @@ test "a take that couldn't start says why across the card, in a narrow window to
     b.settle(0.1);
     try b.screenshot("/tmp/nanoloom-bar-relaunch.png");
     try std.testing.expect(b.hasText("Quit & Reopen") and !b.hasText("Record"));
+}
+
+test "S3 settings: the dialog opens, saves a config and says it is connected" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const home = "/tmp/nanoloom-test-ui-s3";
+    std.Io.Dir.cwd().deleteTree(io, home) catch {};
+    theme.apply(false);
+    var a = try App.init(gpa, io, home);
+    defer a.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&a, view.view), .{ .width = 1240, .height = 820, .theme = theme.ui() });
+    defer t.deinit();
+    t.settle(0.2);
+    try std.testing.expect(t.hasText("S3 settings…"));
+    try t.clickText("S3 settings…");
+    t.settle(0.2);
+    try std.testing.expect(t.hasText("S3 Upload") and t.hasText("Endpoint") and t.hasText("Secret key"));
+    a.s3_endpoint.set("https://s3.us-west-2.amazonaws.com");
+    a.s3_region.set("us-west-2");
+    a.s3_bucket.set("my-takes");
+    a.s3_access.set("AKIAEXAMPLE");
+    a.s3_secret.set("secret-example");
+    a.s3_prefix.set("nanoloom/clips");
+    t.settle(0.1);
+    try t.screenshot("/tmp/nanoloom-s3.png");
+    try t.clickText("Save");
+    t.settle(0.2);
+    try std.testing.expect(a.s3.configured());
+    try std.testing.expectEqualStrings("my-takes", a.s3.bucket);
+    try std.testing.expectEqualStrings("nanoloom/clips", a.s3.prefix);
+    try std.testing.expect(!a.s3_open);
+    try std.testing.expect(t.hasText("S3 configured"));
+    try std.Io.Dir.cwd().access(io, home ++ "/.config/nanoloom/s3.json", .{});
+    var loaded = try @import("s3.zig").Config.load(gpa, io, home);
+    defer loaded.deinit(gpa);
+    try std.testing.expectEqualStrings("secret-example", loaded.secret_key);
+    // Clearing the connection fields disables S3, even with default region/prefix.
+    a.openS3Settings();
+    a.s3_endpoint.clear();
+    a.s3_bucket.clear();
+    a.s3_access.clear();
+    a.s3_secret.clear();
+    t.settle(0.1);
+    try t.clickText("Save");
+    t.settle(0.2);
+    try std.testing.expect(!a.s3.configured());
+    try std.testing.expect(t.hasText("S3 settings…"));
 }

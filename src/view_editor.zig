@@ -99,6 +99,14 @@ fn topbar(c: *ui.Context, a: *App) void {
             ui.text(c, "Export finished", .{ .size = 12, .color = theme.success });
             if (ui.button(c, "Show in Finder", .{ .variant = .ghost, .size = 12 }).clicked) a.showExport();
         }
+        if (a.exported != null) {
+            if (a.upload_status) |status| ui.text(c, status, .{ .size = 12, .color = if (a.uploading) theme.muted else if (a.upload_ok) theme.success else theme.danger });
+            if (a.uploading) {
+                _ = ui.button(c, "Uploading…", .{ .size = 12, .icon = "icloud.and.arrow.up", .disabled = true });
+            } else if (a.s3.configured()) {
+                if (ui.button(c, if (a.uploaded) "Upload again" else "Upload to S3", .{ .size = 12, .icon = "icloud.and.arrow.up" }).clicked) a.startUpload();
+            } else if (ui.button(c, "S3 settings…", .{ .variant = .ghost, .size = 12, .icon = "icloud.and.arrow.up" }).clicked) a.openS3Settings();
+        }
         if (ui.button(c, "Export…", .{ .variant = .primary, .size = 12.5, .icon = "square.and.arrow.up" }).clicked) a.startExport();
     }
 }

@@ -105,6 +105,7 @@ fn toolbar(c: *ui.Context, a: *App) void {
     ui.icon(c, "display", .{ .size = 14, .color = theme.muted });
     ui.text(c, "Capture", .{ .size = 13, .weight = .semibold });
     ui.spacer(c);
+    if (ui.button(c, if (a.s3.configured()) "S3 configured" else "S3 settings…", .{ .variant = .ghost, .size = 12, .icon = "icloud.and.arrow.up" }).clicked) a.openS3Settings();
     const pill = ui.div(c).row().gap(6).itemsCenter().px(10).py(4).roundedFull().bg((if (a.screen_access) theme.success else theme.accent).alpha(0.1));
     defer pill.end();
     _ = c.leaf(.{ .width = .{ .px = 6 }, .height = .{ .px = 6 }, .radius = 3, .background = if (a.screen_access) theme.success else theme.accent }, .none, null);

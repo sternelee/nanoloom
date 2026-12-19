@@ -14,4 +14,5 @@ test {
     _ = @import("tests_export.zig");
     _ = @import("tests_ui.zig");
     _ = @import("tests_audio.zig");
+    _ = @import("s3.zig");
 }

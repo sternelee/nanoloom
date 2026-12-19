@@ -17,6 +17,7 @@ Record a display or a window. nanoloom logs your cursor and clicks as you go, so
 - **Motion:** the interface moves with nanoui's `ui.motion`. Takes come in one by one, menus spring open, tabs slide and zooms pop in.
 - **Cursor:** spring-smoothed, in black, white or amber, at any size, with click ripples.
 - **Export:** an H.264 MP4 at 1080p, drawn by the same view as the preview, so what you see is what you get.
+- **S3 upload:** configure an S3-compatible server (AWS S3, Cloudflare R2, MinIO) in S3 settings, then upload the finished export with one click. Requests use path-style addressing and AWS Signature Version 4.
 
 Requires macOS 13 or later on Apple silicon.
 
