@@ -1,0 +1,13 @@
+.{
+    .name = .nanoloom,
+    .version = "0.1.0",
+    .fingerprint = 0x47030a2ceb159432,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .nanoui = .{
+            .url = "https://github.com/justrach/nanoui/archive/refs/tags/v0.16.0.tar.gz",
+            .hash = "nanoui-0.16.0-we0KMWrpgwDiw8oghJNj2vS6i2lD5kCNRR0K-KYKTbl3",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
