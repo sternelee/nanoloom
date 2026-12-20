@@ -5,6 +5,7 @@
 const std = @import("std");
 const timeline = @import("timeline.zig");
 const style_mod = @import("style.zig");
+const subtitles = @import("subtitles.zig");
 
 pub const CursorSample = struct { t: f64, x: f32, y: f32, down: bool };
 pub const Click = struct { t: f64, x: f32, y: f32 };
@@ -23,6 +24,9 @@ pub const Recording = struct {
     cursor: []const CursorSample = &.{},
     zooms: ?[]const ZoomSegment = null,
     style: ?style_mod.Style = null,
+    subtitles: ?[]const subtitles.Cue = null,
+    subtitle_style: ?subtitles.Style = null,
+    subtitle_language: []const u8 = "",
     color: []const u8 = "srgb",
     camera: ?CameraTrack = null,
     timeline: ?struct { slices: []const timeline.Slice } = null,

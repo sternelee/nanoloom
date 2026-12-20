@@ -51,6 +51,7 @@ cat >"$bundle/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSMicrophoneUsageDescription</key><string>nanoloom records your voice with the screen when you turn the microphone on.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>nanoloom uses speech recognition to generate subtitles from your recording.</string>
 </dict>
 </plist>
 PLIST

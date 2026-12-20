@@ -69,6 +69,8 @@ pub const AudioStreamBasicDescription = extern struct {
 
 pub extern "c" const AVMediaTypeVideo: Object;
 pub extern "c" const AVFileTypeMPEG4: Object;
+pub extern "c" const AVFileTypeAppleM4A: Object;
+pub extern "c" const AVAssetExportPresetAppleM4A: Object;
 pub extern "c" const AVVideoCodecKey: Object;
 pub extern "c" const AVVideoCodecTypeH264: Object;
 pub extern "c" const AVVideoCodecTypeHEVC: Object;

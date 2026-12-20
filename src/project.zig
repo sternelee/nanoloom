@@ -8,13 +8,16 @@ const timeline = @import("timeline.zig");
 const motion_mod = @import("motion.zig");
 const reader = @import("reader.zig");
 const Style = @import("style.zig").Style;
+const subtitles = @import("subtitles.zig");
 
-pub const Selection = union(enum) { none, clip: usize, zoom: usize };
+pub const Selection = union(enum) { none, clip: usize, zoom: usize, subtitle: usize };
 
 const Snapshot = struct {
     slices: []timeline.Slice,
     zooms: []rec.ZoomSegment,
     style: Style,
+    subtitles: []subtitles.Cue,
+    subtitle_style: subtitles.Style,
 };
 
 pub const Project = struct {
@@ -29,6 +32,9 @@ pub const Project = struct {
     timeline: timeline.Timeline = .{},
     zooms: std.ArrayList(rec.ZoomSegment) = .empty,
     style: Style,
+    subtitles: std.ArrayList(subtitles.Cue) = .empty,
+    subtitle_style: subtitles.Style = .{},
+    subtitle_language: []const u8 = "",
     selection: Selection = .none,
     motion: ?motion_mod.Motion = null,
     undos: std.ArrayList(Snapshot) = .empty,
@@ -49,6 +55,11 @@ pub const Project = struct {
         p.info = reader.info(p.video) catch .{ .width = p.rec.width, .height = p.rec.height, .fps = @floatFromInt(p.rec.fps), .duration = p.rec.duration };
         p.clicks = try rec.clicks(a, p.rec.cursor);
         p.style = p.rec.style orelse .{};
+        if (p.rec.subtitles) |cues| {
+            for (cues) |c| try p.subtitles.append(gpa, .{ .start = c.start, .end = c.end, .text = try a.dupe(u8, c.text) });
+        }
+        p.subtitle_style = p.rec.subtitle_style orelse .{};
+        p.subtitle_language = try a.dupe(u8, p.rec.subtitle_language);
         if (p.rec.timeline) |tl| {
             try p.timeline.slices.appendSlice(gpa, tl.slices);
         } else {
@@ -75,6 +86,7 @@ pub const Project = struct {
         if (p.motion) |*m| m.deinit(gpa);
         p.timeline.deinit(gpa);
         p.zooms.deinit(gpa);
+        p.subtitles.deinit(gpa);
         p.arena.deinit();
         gpa.destroy(p);
     }
@@ -82,10 +94,17 @@ pub const Project = struct {
     fn freeSnapshot(gpa: std.mem.Allocator, s: Snapshot) void {
         gpa.free(s.slices);
         gpa.free(s.zooms);
+        gpa.free(s.subtitles);
     }
 
     fn snapshot(p: *Project) !Snapshot {
-        return .{ .slices = try p.gpa.dupe(timeline.Slice, p.timeline.slices.items), .zooms = try p.gpa.dupe(rec.ZoomSegment, p.zooms.items), .style = p.style };
+        return .{
+            .slices = try p.gpa.dupe(timeline.Slice, p.timeline.slices.items),
+            .zooms = try p.gpa.dupe(rec.ZoomSegment, p.zooms.items),
+            .style = p.style,
+            .subtitles = try p.gpa.dupe(subtitles.Cue, p.subtitles.items),
+            .subtitle_style = p.subtitle_style,
+        };
     }
 
     fn restore(p: *Project, s: Snapshot) void {
@@ -94,6 +113,9 @@ pub const Project = struct {
         p.zooms.clearRetainingCapacity();
         p.zooms.appendSlice(p.gpa, s.zooms) catch {};
         p.style = s.style;
+        p.subtitles.clearRetainingCapacity();
+        p.subtitles.appendSlice(p.gpa, s.subtitles) catch {};
+        p.subtitle_style = s.subtitle_style;
         p.selection = .none;
         p.changed();
     }
@@ -165,12 +187,71 @@ pub const Project = struct {
         p.changed();
     }
 
+    /// Replaces the subtitle cues, copying their text into the project's arena.
+    pub fn setSubtitles(p: *Project, cues: []const subtitles.Cue) void {
+        p.edit();
+        const a = p.arena.allocator();
+        p.subtitles.clearRetainingCapacity();
+        for (cues) |c| {
+            const text = a.dupe(u8, c.text) catch continue;
+            p.subtitles.append(p.gpa, .{ .start = c.start, .end = c.end, .text = text }) catch {};
+        }
+        p.selection = .none;
+        p.changed();
+    }
+
+    pub fn clearSubtitles(p: *Project) void {
+        p.edit();
+        p.subtitles.clearRetainingCapacity();
+        p.selection = .none;
+        p.changed();
+    }
+
+    pub fn setCueText(p: *Project, i: usize, text: []const u8) void {
+        if (i >= p.subtitles.items.len) return;
+        const copy = p.arena.allocator().dupe(u8, text) catch return;
+        p.subtitles.items[i].text = copy;
+    }
+
+    /// After a timeline edit (split, trim, speed, remove): map each cue
+    /// through the previous snapshot's timeline into the new output time.
+    pub fn retimeSubtitlesFromUndo(p: *Project) void {
+        if (p.subtitles.items.len == 0 or p.undos.items.len == 0) return;
+        const snap = p.undos.items[p.undos.items.len - 1];
+        var old: timeline.Timeline = .{};
+        old.slices.appendSlice(p.gpa, snap.slices) catch return;
+        defer old.deinit(p.gpa);
+        var i: usize = 0;
+        while (i < p.subtitles.items.len) {
+            const c = &p.subtitles.items[i];
+            const src_start = old.toSource(c.start);
+            const src_end = old.toSource(c.end);
+            const start = p.timeline.toOutput(src_start);
+            const end = p.timeline.toOutput(src_end);
+            if (end - start < 0.05) {
+                _ = p.subtitles.orderedRemove(i);
+                continue;
+            }
+            c.start = start;
+            c.end = end;
+            i += 1;
+        }
+    }
+
+    pub fn setSubtitleLanguage(p: *Project, lang: []const u8) void {
+        p.subtitle_language = p.arena.allocator().dupe(u8, lang) catch return;
+        p.dirty = true;
+    }
+
     /// Writes what was made back to recording.json.
     pub fn save(p: *Project) !void {
         var r = p.rec;
         r.style = p.style;
         r.zooms = p.zooms.items;
         r.timeline = .{ .slices = p.timeline.slices.items };
+        r.subtitles = if (p.subtitles.items.len > 0) p.subtitles.items else null;
+        r.subtitle_style = p.subtitle_style;
+        r.subtitle_language = p.subtitle_language;
         try rec.save(p.gpa, p.io, p.dir, r);
         p.dirty = false;
     }

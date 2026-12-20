@@ -13,6 +13,7 @@ const reader = @import("reader.zig");
 const writer = @import("writer.zig");
 const audio = @import("audio.zig");
 const style_mod = @import("style.zig");
+const subtitles = @import("subtitles.zig");
 const Project = @import("project.zig").Project;
 const objc = av.objc;
 
@@ -64,7 +65,7 @@ pub const Export = struct {
             .sound = sound,
             .sound_comp = comp,
             .art = .{ .gpa = gpa },
-            .frame = .{ .screen = null, .src_w = p.info.width, .src_h = p.info.height, .points_width = if (p.rec.points_width > 0) p.rec.points_width else @floatFromInt(p.info.width / 2), .style = p.style, .camera = .{}, .cursor = .{ -1, -1 }, .clicks = p.clicks, .t = 0 },
+            .frame = .{ .screen = null, .src_w = p.info.width, .src_h = p.info.height, .points_width = if (p.rec.points_width > 0) p.rec.points_width else @floatFromInt(p.info.width / 2), .style = p.style, .camera = .{}, .cursor = .{ -1, -1 }, .clicks = p.clicks, .t = 0, .out_t = 0, .subtitles = p.subtitles.items, .subtitle_style = exportSubtitleStyle(p) },
         };
         if (e.sound != null) e.writer.feeder = .{ .ctx = e, .more = feed };
         try e.tester.init(gpa, .init(e, view), .{ .width = @floatFromInt(size[0]), .height = @floatFromInt(size[1]), .scale = 1 });
@@ -104,6 +105,9 @@ pub const Export = struct {
             e.frame.camera = m.camera;
             e.frame.cursor = m.cursor;
             e.frame.t = src;
+            e.frame.out_t = t;
+            e.frame.subtitles = p.subtitles.items;
+            e.frame.subtitle_style = exportSubtitleStyle(p);
             e.tester.frame();
             const pixels = e.tester.render(e.gpa) catch return e.fail("could not draw a frame");
             defer pixels.deinit(e.gpa);
@@ -147,6 +151,13 @@ pub const Export = struct {
     fn feed(ctx: *anyopaque) bool {
         const e: *Export = @ptrCast(@alignCast(ctx));
         return e.soundOne() and e.sound != null;
+    }
+
+    fn exportSubtitleStyle(p: *const Project) subtitles.Style {
+        var st = p.subtitle_style;
+        // The preview's Show subtitles switch is independent; burn-in decides export.
+        st.visible = st.burn_in;
+        return st;
     }
 
     fn fail(e: *Export, why: []const u8) bool {

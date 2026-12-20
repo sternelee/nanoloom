@@ -16,7 +16,7 @@ const handle_w: f32 = 7;
 pub fn view(c: *ui.Context, a: *App) void {
     const p = a.project.?;
     const pl = &a.player.?;
-    const box = ui.div(c).column().wFull().h(196).bg(theme.panel).border(theme.border).px(16).pt(10).pb(14).gap(10);
+    const box = ui.div(c).column().wFull().h(226).bg(theme.panel).border(theme.border).px(16).pt(10).pb(14).gap(10);
     defer box.end();
     controls(c, a);
     const rows = ui.div(c).row().wFull().grow().gap(8);
@@ -27,6 +27,8 @@ pub fn view(c: *ui.Context, a: *App) void {
         ui.text(c, "VIDEO", .{ .size = 10, .weight = .semibold, .color = theme.faint });
         _ = c.leaf(.{ .height = .{ .px = 22 } }, .none, null);
         ui.text(c, "ZOOMS", .{ .size = 10, .weight = .semibold, .color = theme.faint });
+        _ = c.leaf(.{ .height = .{ .px = 26 } }, .none, null);
+        ui.text(c, "SUBTITLES", .{ .size = 10, .weight = .semibold, .color = theme.faint });
     }
     ui.key(c, "tl-content");
     const content = ui.div(c).column().grow().hFull().gap(10).clip();
@@ -38,6 +40,7 @@ pub fn view(c: *ui.Context, a: *App) void {
     ruler(c, a, W, dur);
     clips(c, a, W, dur);
     zooms(c, a, W, dur);
+    subtitleTrack(c, a, W, dur);
     // The playhead, over the tracks.
     const x = @as(f32, @floatCast(pl.t / dur)) * W;
     _ = c.leaf(.{ .absolute = true, .offset = .{ .x = x - 1, .y = 0 }, .width = .{ .px = 2 }, .height = .fill, .background = theme.accent }, .none, null);
@@ -68,6 +71,7 @@ pub fn split(a: *App) void {
     const pl = &(a.player orelse return);
     p.edit();
     if (p.timeline.split(p.gpa, pl.t)) |i| {
+        p.retimeSubtitlesFromUndo();
         p.selection = .{ .clip = i };
         p.changed();
     } else _ = p.undos.pop();
@@ -81,6 +85,7 @@ pub fn removeSelected(a: *App) void {
         .clip => |i| {
             p.edit();
             if (p.timeline.remove(i)) {
+                p.retimeSubtitlesFromUndo();
                 p.selection = .none;
                 p.changed();
                 const pl = &a.player.?;
@@ -93,6 +98,12 @@ pub fn removeSelected(a: *App) void {
             p.selection = .none;
             p.changed();
         },
+        .subtitle => |i| if (i < p.subtitles.items.len) {
+            p.edit();
+            _ = p.subtitles.orderedRemove(i);
+            p.selection = .none;
+            p.changed();
+        },
     }
 }
 
@@ -102,6 +113,9 @@ fn drags(c: *ui.Context, a: *App, x0: f32, W: f32, dur: f64) void {
     const pl = &a.player.?;
     const t = std.math.clamp(@as(f64, @floatCast((c.input.mouse.x - x0) / W)) * dur, 0, dur);
     if (!c.input.down) {
+        // A clip edge was dragged: map subtitles once from the snapshot
+        // taken when the drag started to the final timeline.
+        if (a.drag == .clip_edge) p.retimeSubtitlesFromUndo();
         // A zoom drawn on its track: from where the press began to here
         // (a click: two seconds from there).
         if (a.drag == .new_zoom) {
@@ -218,6 +232,27 @@ fn zooms(c: *ui.Context, a: *App, W: f32, dur: f64) void {
             edge(c, a, .{ .zoom_edge = .{ .index = i, .start = true } }, 0);
             edge(c, a, .{ .zoom_edge = .{ .index = i, .start = false } }, w - handle_w);
         }
+    }
+}
+
+fn subtitleTrack(c: *ui.Context, a: *App, W: f32, dur: f64) void {
+    const p = a.project.?;
+    const track = ui.div(c).wFull().h(26).rounded(7).bg(theme.background).center();
+    defer track.end();
+    if (p.subtitles.items.len == 0) ui.text(c, "No subtitles · generate from the Subtitles panel", .{ .size = 10.5, .color = theme.faint });
+    for (p.subtitles.items, 0..) |cue, i| {
+        ui.key(c, c.print("sub-{d}", .{i}));
+        const x = @as(f32, @floatCast(std.math.clamp(cue.start / dur, 0, 1))) * W;
+        const w = @max(4, @as(f32, @floatCast(std.math.clamp((cue.end - cue.start) / dur, 0.005, 1))) * W);
+        const on = p.selection == .subtitle and p.selection.subtitle == i;
+        const seg = ui.div(c).absolute().offset(x, 2).w(w).h(22).rounded(6).bg(if (on) theme.accent.alpha(0.7) else theme.accent.alpha(0.28)).border(if (on) theme.accent else theme.accent.alpha(0.35)).px(5).itemsCenter().control();
+        defer seg.end();
+        if (seg.clicked()) {
+            p.selection = .{ .subtitle = i };
+            a.cue_edit_for = i;
+            a.cue_text.set(cue.text);
+        }
+        if (w > 46) ui.text(c, cue.text, .{ .size = 10, .color = theme.text, .truncate = .ellipsis });
     }
 }
 

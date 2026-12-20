@@ -10,6 +10,7 @@ const style_mod = @import("style.zig");
 const motion = @import("motion.zig");
 const rec = @import("recording.zig");
 const art = @import("art.zig");
+const subtitles = @import("subtitles.zig");
 
 /// Pixels the canvas draws besides the frame, made once and kept.
 pub const Art = struct {
@@ -32,7 +33,7 @@ pub const Art = struct {
     }
 
     fn cursor(a: *Art, which: style_mod.CursorStyle) ?ui.Texture {
-        const i = @intFromEnum(which);
+        const i = @backingInt(which);
         if (a.cursors[i] == null) a.cursors[i] = art.cursor(a.gpa, which) catch return null;
         return .{ .width = art.cursor_w, .height = art.cursor_h, .bgra = a.cursors[i].? };
     }
@@ -92,6 +93,10 @@ pub const Frame = struct {
     clicks: []const rec.Click,
     /// Source time: for the ripples.
     t: f64,
+    /// Output time (for subtitles), the cues, and how they look.
+    out_t: f64 = 0,
+    subtitles: []const subtitles.Cue = &.{},
+    subtitle_style: subtitles.Style = .{},
 };
 
 /// The screen's place in a `w` × `h` canvas before the zoom.
@@ -143,19 +148,19 @@ pub fn draw(c: *ui.Context, a: *Art, w: f32, h: f32, f: Frame) void {
             _ = c.leaf(fill, .none, null);
         },
         .texture => |bg| {
-        var uv: [4]f32 = .{ 0, 0, 1, 1 };
-        if (style_mod.fillOf(st) != .gradient) {
-            const pr = @as(f32, @floatFromInt(bg.width)) / @as(f32, @floatFromInt(bg.height));
-            const cr = w / h;
-            if (pr > cr) {
-                const k = cr / pr;
-                uv = .{ 0.5 - k / 2, 0, 0.5 + k / 2, 1 };
-            } else {
-                const k = pr / cr;
-                uv = .{ 0, 0.5 - k / 2, 1, 0.5 + k / 2 };
+            var uv: [4]f32 = .{ 0, 0, 1, 1 };
+            if (style_mod.fillOf(st) != .gradient) {
+                const pr = @as(f32, @floatFromInt(bg.width)) / @as(f32, @floatFromInt(bg.height));
+                const cr = w / h;
+                if (pr > cr) {
+                    const k = cr / pr;
+                    uv = .{ 0.5 - k / 2, 0, 0.5 + k / 2, 1 };
+                } else {
+                    const k = pr / cr;
+                    uv = .{ 0, 0.5 - k / 2, 1, 0.5 + k / 2 };
+                }
             }
-        }
-        ui.texture(c, whole, bg, uv, 1);
+            ui.texture(c, whole, bg, uv, 1);
         },
     }
     const sr = place(v, screen);
@@ -210,6 +215,65 @@ pub fn draw(c: *ui.Context, a: *Art, w: f32, h: f32, f: Frame) void {
             ui.texture(c, abs(.{ .x = x, .y = y, .w = size_w, .h = size_h }), tex, .{ 0, 0, 1, 1 }, 1);
         }
     }
+    if (f.subtitle_style.visible) {
+        if (subtitles.cueAt(f.subtitles, f.out_t)) |cue| drawSubtitle(c, w, h, f.subtitle_style, cue);
+    }
+}
+
+/// Draws one subtitle cue near the top or bottom of the canvas, above the
+/// zoomed screen: a rounded background, an outline, and centered text.
+fn drawSubtitle(c: *ui.Context, w: f32, h: f32, st: subtitles.Style, cue: subtitles.Cue) void {
+    const s = style_mod.unit(w, h);
+    const size = @max(8, st.font_size * s);
+    const wrap_w = @max(40, w * std.math.clamp(st.max_width, 0.2, 0.96));
+    var lines: usize = 1;
+    for (cue.text) |ch| if (ch == '\n') {
+        lines += 1;
+    };
+    const line_h = size * 1.28;
+    const box_h = @as(f32, @floatFromInt(lines)) * line_h;
+    const x = (w - wrap_w) / 2;
+    const y = switch (st.position) {
+        .bottom => h - h * st.margin_bottom - box_h,
+        .center => (h - box_h) / 2,
+        .top => h * st.margin_bottom,
+    };
+    if (st.background) {
+        const pad_x = size * 0.38;
+        const pad_y = size * 0.16;
+        const bg = ui.div(c).absolute().offset(x - pad_x, y - pad_y).w(wrap_w + 2 * pad_x).h(box_h + 2 * pad_y).rounded(size * 0.22).bg(ui.Color.hex(st.background_color).alpha(std.math.clamp(st.background_opacity, 0, 1)));
+        bg.end();
+    }
+    const weight: ui.Weight = if (st.bold) .bold else .regular;
+    var text_style: ui.TextStyle = .{
+        .size = size,
+        .weight = weight,
+        .wrap = true,
+        .text_align = .center,
+        .line_height = line_h,
+    };
+    switch (st.font) {
+        .system => {},
+        .rounded => text_style.rounded = true,
+        .serif => text_style.serif = true,
+        .mono => text_style.mono = true,
+    }
+    if (st.outline) {
+        const edge = @max(1, 2.2 * s);
+        const offsets = [4][2]f32{ .{ -edge, 0 }, .{ edge, 0 }, .{ 0, -edge }, .{ 0, edge } };
+        var outline_style = text_style;
+        outline_style.color = ui.Color.hex(st.outline_color);
+        for (offsets) |off| {
+            const od = ui.div(c).absolute().offset(x + off[0], y + off[1]).w(wrap_w);
+            defer od.end();
+            ui.text(c, cue.text, outline_style);
+        }
+    }
+    var main_style = text_style;
+    main_style.color = ui.Color.hex(st.color);
+    const td = ui.div(c).absolute().offset(x, y).w(wrap_w);
+    defer td.end();
+    ui.text(c, cue.text, main_style);
 }
 
 test "the screen fits inside the padding; the zoom keeps the canvas covered" {

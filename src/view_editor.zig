@@ -143,5 +143,8 @@ fn preview(c: *ui.Context, a: *App) void {
         .cursor = m.cursor,
         .clicks = p.clicks,
         .t = src,
+        .out_t = pl.t,
+        .subtitles = p.subtitles.items,
+        .subtitle_style = p.subtitle_style,
     });
 }

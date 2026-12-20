@@ -40,7 +40,7 @@ test "the library, the editor, a split and an export, through the views" {
     a.player.?.seek(1.8, a.project.?.timeline);
     t.settle(0.3);
     try t.screenshot("/tmp/nanoloom-editor.png");
-    try t.clickText("Motion & Cursor");
+    try t.clickText("Motion");
     t.settle(0.2);
     try std.testing.expect(t.hasText("Cursor smoothing") and t.hasText("Auto from Clicks"));
     try t.screenshot("/tmp/nanoloom-editor-motion.png");
@@ -86,6 +86,35 @@ test "the library, the editor, a split and an export, through the views" {
     _ = t.shortcut(.{ .key = 'z', .cmd = true });
     t.settle(0.1);
     try std.testing.expectEqual(@as(usize, 1), a.project.?.timeline.slices.items.len);
+
+    // Subtitles: inject a cue, preview it, and write export.srt.
+    try t.clickText("Subtitles");
+    t.settle(0.1);
+    try std.testing.expect(t.hasText("Generate Subtitles") and t.hasText("Export SRT"));
+    try std.testing.expect(t.hasText("Burn subtitles into video") and t.hasText("Merge into Video"));
+    try t.clickText("Burn subtitles into video");
+    t.settle(0.1);
+    try std.testing.expect(!a.project.?.subtitle_style.burn_in);
+    try t.clickText("Burn subtitles into video");
+    t.settle(0.1);
+    try std.testing.expect(a.project.?.subtitle_style.burn_in);
+    a.project.?.setSubtitles(&.{.{ .start = 0.5, .end = 2.5, .text = "Hello subtitles" }});
+    a.player.?.seek(1.0, a.project.?.timeline);
+    t.settle(0.2);
+    try std.testing.expect(t.hasText("Hello subtitles"));
+    try t.screenshot("/tmp/nanoloom-editor-subtitles.png");
+    try t.clickText("Export SRT");
+    t.settle(0.1);
+    try std.Io.Dir.cwd().access(io, dir ++ "/export.srt", .{});
+    try std.Io.Dir.cwd().access(io, dir ++ "/export.vtt", .{});
+    // Select the cue on its row and edit the text.
+    a.project.?.selection = .{ .subtitle = 0 };
+    a.cue_edit_for = 0;
+    a.cue_text.set("Edited subtitle");
+    t.settle(0.1);
+    try std.testing.expectEqualStrings("Edited subtitle", a.project.?.subtitles.items[0].text);
+    a.project.?.selection = .none;
+    a.project.?.changed();
 
     // Export, run to its end.
     try t.clickText("Export…");

@@ -10,6 +10,7 @@ const theme = @import("theme.zig");
 const art = @import("art.zig");
 const style_mod = @import("style.zig");
 const timeline = @import("timeline.zig");
+const subtitles = @import("subtitles.zig");
 const App = @import("app.zig").App;
 
 /// The gradients' swatches, made once.
@@ -25,8 +26,8 @@ pub fn view(c: *ui.Context, a: *App) void {
     {
         const tabs = ui.div(c).row().wFull().p(12);
         defer tabs.end();
-        var sel: usize = @intFromEnum(a.panel);
-        if (nanoui.kit.tabs(c, &.{ "Design", "Motion & Cursor" }, &sel, .{ .variant = .segmented, .size = .sm })) a.panel = @enumFromInt(sel);
+        var sel: usize = @backingInt(a.panel);
+        if (nanoui.kit.tabs(c, &.{ "Design", "Motion", "Subtitles" }, &sel, .{ .variant = .segmented, .size = .sm })) a.panel = @fromBackingInt(@intCast(sel));
     }
     // A panel switched to eases in (keyed by panel: each enters anew).
     ui.key(c, @tagName(a.panel));
@@ -37,6 +38,7 @@ pub fn view(c: *ui.Context, a: *App) void {
     switch (a.panel) {
         .design => design(c, a),
         .motion => motionPanel(c, a),
+        .subtitles => subtitlesPanel(c, a),
     }
     _ = p;
 }
@@ -99,7 +101,7 @@ fn toggle(c: *ui.Context, a: *App, label: []const u8, value: *bool) void {
 fn selection(c: *ui.Context, a: *App) void {
     const p = a.project.?;
     switch (p.selection) {
-        .none => {},
+        .none, .subtitle => {},
         .clip => |i| {
             if (i >= p.timeline.slices.items.len) return;
             section(c, c.print("CLIP {d} OF {d}", .{ i + 1, p.timeline.slices.items.len }));
@@ -113,11 +115,15 @@ fn selection(c: *ui.Context, a: *App) void {
             if (ui.segmented(c, &labels, &sel)) {
                 p.edit();
                 s.speed = timeline.speeds[sel];
+                p.retimeSubtitlesFromUndo();
                 p.changed();
             }
             if (ui.button(c, "Remove Clip", .{ .variant = .ghost, .size = 12, .icon = "trash" }).clicked) {
                 p.edit();
-                if (p.timeline.remove(i)) p.selection = .none;
+                if (p.timeline.remove(i)) {
+                    p.retimeSubtitlesFromUndo();
+                    p.selection = .none;
+                }
                 p.changed();
             }
         },
@@ -141,8 +147,8 @@ fn design(c: *ui.Context, a: *App) void {
     const d: style_mod.Style = .{};
     section(c, "BACKGROUND");
     {
-        var sel: usize = @intFromEnum(a.bg_tab);
-        if (nanoui.kit.tabs(c, &.{ "Wallpaper", "Gradient", "Color", "Image" }, &sel, .{ .variant = .segmented, .size = .sm })) a.bg_tab = @enumFromInt(sel);
+        var sel: usize = @backingInt(a.bg_tab);
+        if (nanoui.kit.tabs(c, &.{ "Wallpaper", "Gradient", "Color", "Image" }, &sel, .{ .variant = .segmented, .size = .sm })) a.bg_tab = @fromBackingInt(@intCast(sel));
     }
     switch (a.bg_tab) {
         .wallpaper => {
@@ -180,10 +186,10 @@ fn design(c: *ui.Context, a: *App) void {
     ui.text(c, "Aspect", .{ .size = 12.5 });
     var labels: [style_mod.Aspect.all.len][]const u8 = undefined;
     for (style_mod.Aspect.all, 0..) |as, i| labels[i] = as.label();
-    var sel: usize = @intFromEnum(p.style.aspect);
+    var sel: usize = @backingInt(p.style.aspect);
     if (ui.segmented(c, &labels, &sel)) {
         p.edit();
-        p.style.aspect = @enumFromInt(sel);
+        p.style.aspect = @fromBackingInt(@intCast(sel));
         p.changed();
     }
     _ = sliderReset(c, a, "Padding", &p.style.padding, 0, 220, "{d:.0}", d.padding);
@@ -255,13 +261,159 @@ fn motionPanel(c: *ui.Context, a: *App) void {
     toggle(c, a, "Show cursor", &p.style.cursor_visible);
     var labels: [style_mod.CursorStyle.all.len][]const u8 = undefined;
     for (style_mod.CursorStyle.all, 0..) |cs, i| labels[i] = cs.label();
-    var sel: usize = @intFromEnum(p.style.cursor_style);
+    var sel: usize = @backingInt(p.style.cursor_style);
     if (ui.segmented(c, &labels, &sel)) {
         p.edit();
-        p.style.cursor_style = @enumFromInt(sel);
+        p.style.cursor_style = @fromBackingInt(@intCast(sel));
         p.changed();
     }
     _ = slider(c, a, "Cursor size", &p.style.cursor_size, 0.5, 3, "{d:.1}×");
     _ = slider(c, a, "Cursor smoothing", &p.style.cursor_smoothing, 0, 1, "{d:.2}");
     toggle(c, a, "Click ripple", &p.style.click_ripple);
+}
+
+fn subtitlesPanel(c: *ui.Context, a: *App) void {
+    const p = a.project.?;
+    section(c, "SPEECH TO TEXT");
+    {
+        const labels = [_][]const u8{ "Auto", "中文", "English" };
+        const values = [_][]const u8{ "", "zh-CN", "en-US" };
+        var sel: usize = 0;
+        for (values, 0..) |v, i| if (std.mem.eql(u8, p.subtitle_language, v)) {
+            sel = i;
+        };
+        ui.text(c, "Language", .{ .size = 12.5 });
+        if (ui.segmented(c, &labels, &sel)) {
+            p.setSubtitleLanguage(values[sel]);
+            a.redraw();
+        }
+    }
+    {
+        const r = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer r.end();
+        if (a.transcribing) {
+            if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 12, .icon = "xmark" }).clicked) a.cancelTranscribe();
+            ui.text(c, "Transcribing…", .{ .size = 12, .color = theme.muted });
+        } else if (ui.button(c, "Generate Subtitles", .{ .variant = .primary, .size = 12, .icon = "captions.bubble" }).clicked) {
+            a.startTranscribe();
+        }
+    }
+    if (a.sub_status) |m| ui.text(c, m, .{ .size = 11.5, .color = theme.muted, .wrap = true });
+    {
+        const r = ui.div(c).row().wFull().gap(8);
+        defer r.end();
+        if (ui.button(c, "Export SRT", .{ .size = 12, .icon = "square.and.arrow.up" }).clicked) a.exportSrt();
+        if (ui.button(c, "Clear", .{ .variant = .ghost, .size = 12, .icon = "trash" }).clicked) a.clearSubtitles();
+    }
+    section(c, "VIDEO");
+    toggle(c, a, "Burn subtitles into video", &p.subtitle_style.burn_in);
+    if (p.subtitle_style.burn_in) {
+        ui.text(c, "Exported MP4 includes the subtitles. SRT and VTT are still written separately.", .{ .size = 11.5, .color = theme.faint, .wrap = true });
+    } else {
+        ui.text(c, "Exported MP4 keeps the original audio and no subtitle overlay; SRT and VTT are still written.", .{ .size = 11.5, .color = theme.faint, .wrap = true });
+    }
+    {
+        const busy = a.exporting != null;
+        if (ui.button(c, if (busy) "Exporting…" else "Merge into Video", .{ .variant = .primary, .size = 12, .icon = "film", .disabled = busy }).clicked and !busy) a.mergeSubtitlesIntoVideo();
+    }
+    section(c, "APPEARANCE");
+    toggle(c, a, "Show subtitles", &p.subtitle_style.visible);
+    {
+        ui.text(c, "Position", .{ .size = 12.5 });
+        var labels: [subtitles.Position.all.len][]const u8 = undefined;
+        for (subtitles.Position.all, 0..) |pos, i| labels[i] = pos.label();
+        var sel: usize = @backingInt(p.subtitle_style.position);
+        if (ui.segmented(c, &labels, &sel)) {
+            p.edit();
+            p.subtitle_style.position = @fromBackingInt(@intCast(sel));
+            p.changed();
+        }
+    }
+    {
+        ui.text(c, "Font", .{ .size = 12.5 });
+        var labels: [subtitles.Font.all.len][]const u8 = undefined;
+        for (subtitles.Font.all, 0..) |f, i| labels[i] = f.label();
+        var sel: usize = @backingInt(p.subtitle_style.font);
+        if (ui.segmented(c, &labels, &sel)) {
+            p.edit();
+            p.subtitle_style.font = @fromBackingInt(@intCast(sel));
+            p.changed();
+        }
+    }
+    _ = slider(c, a, "Font size", &p.subtitle_style.font_size, 20, 96, "{d:.0}");
+    colorRow(c, a, "Text color", &p.subtitle_style.color, &subtitles.text_colors, "sub-text");
+    _ = slider(c, a, "Margin", &p.subtitle_style.margin_bottom, 0, 0.3, "{d:.2}");
+    _ = slider(c, a, "Max width", &p.subtitle_style.max_width, 0.4, 0.96, "{d:.2}");
+    toggle(c, a, "Background", &p.subtitle_style.background);
+    if (p.subtitle_style.background) {
+        colorRow(c, a, "Background color", &p.subtitle_style.background_color, &subtitles.background_colors, "sub-bg");
+        _ = slider(c, a, "Background opacity", &p.subtitle_style.background_opacity, 0, 1, "{d:.2}");
+    }
+    toggle(c, a, "Outline", &p.subtitle_style.outline);
+    toggle(c, a, "Bold", &p.subtitle_style.bold);
+    section(c, c.print("CUES · {d}", .{p.subtitles.items.len}));
+    if (p.subtitles.items.len == 0) {
+        ui.text(c, "Generate subtitles from the recording's audio, then edit them here.", .{ .size = 11.5, .color = theme.faint, .wrap = true });
+        return;
+    }
+    const list = ui.div(c).column().wFull().gap(4);
+    defer list.end();
+    for (p.subtitles.items, 0..) |cue, i| {
+        ui.key(c, c.print("cue-{d}", .{i}));
+        const on = p.selection == .subtitle and p.selection.subtitle == i;
+        const row = ui.div(c).column().wFull().gap(2).p(8).rounded(8).border(if (on) theme.accent else theme.border).bg(if (on) theme.selected else theme.background).control();
+        defer row.end();
+        if (row.clicked()) {
+            p.selection = .{ .subtitle = i };
+            a.cue_edit_for = i;
+            a.cue_text.set(cue.text);
+        }
+        ui.text(c, c.print("{d:.1}s – {d:.1}s", .{ cue.start, cue.end }), .{ .size = 10.5, .color = theme.muted, .mono = true });
+        if (!on) ui.text(c, cue.text, .{ .size = 11.5, .color = theme.text, .wrap = true });
+    }
+    if (p.selection == .subtitle and p.selection.subtitle < p.subtitles.items.len) {
+        const idx = p.selection.subtitle;
+        if (a.cue_edit_for == null or a.cue_edit_for.? != idx) {
+            a.cue_edit_for = idx;
+            a.cue_text.set(p.subtitles.items[idx].text);
+        }
+        const ref = &p.subtitles.items[idx];
+        ui.text(c, c.print("EDIT CUE {d}", .{idx + 1}), .{ .size = 10, .weight = .semibold, .color = theme.faint });
+        _ = sedField(c, &a.cue_text);
+        if (ui.button(c, "Delete Cue", .{ .variant = .ghost, .size = 12, .icon = "trash" }).clicked) {
+            p.edit();
+            _ = p.subtitles.orderedRemove(idx);
+            p.selection = .none;
+            a.cue_edit_for = null;
+            p.changed();
+        }
+        if (!std.mem.eql(u8, a.cue_text.text(), ref.text)) {
+            p.edit();
+            p.setCueText(idx, a.cue_text.text());
+            p.changed();
+        }
+    }
+}
+
+fn colorRow(c: *ui.Context, a: *App, label: []const u8, value: *u24, colors: []const u24, key_prefix: []const u8) void {
+    const p = a.project.?;
+    ui.text(c, label, .{ .size = 12.5 });
+    const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
+    defer row.end();
+    for (colors, 0..) |col, i| {
+        ui.key(c, c.print("{s}-{d}", .{ key_prefix, i }));
+        const on = value.* == col;
+        const b = ui.div(c).p(2).rounded(8).border(if (on) theme.accent else theme.border.alpha(0.6)).control();
+        defer b.end();
+        if (b.clicked()) {
+            p.edit();
+            value.* = col;
+            p.changed();
+        }
+        _ = c.leaf(.{ .width = .{ .px = 20 }, .height = .{ .px = 20 }, .radius = 5, .background = .hex(col), .border = theme.border }, .none, null);
+    }
+}
+
+fn sedField(c: *ui.Context, buf: *ui.TextBuffer) bool {
+    return ui.textField(c, buf, .{ .multiline = true, .max_lines = 4, .width = .fill, .size = 12.5, .spelling = true }).changed;
 }

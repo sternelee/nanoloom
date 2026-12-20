@@ -13,12 +13,15 @@ const Player = @import("player.zig").Player;
 const Export = @import("export.zig").Export;
 const bar = @import("view_bar.zig");
 const s3_mod = @import("s3.zig");
+const subtitles = @import("subtitles.zig");
+const transcribe = @import("transcribe.zig");
+const audio = @import("audio.zig");
 const ui = nanoui.ui;
 
 extern "c" fn time(t: ?*i64) i64;
 
 pub const Screen = enum { home, editor };
-pub const Panel = enum { design, motion };
+pub const Panel = enum { design, motion, subtitles };
 
 /// A drag on the timeline: the playhead, a clip's edge, or a zoom's.
 pub const Drag = union(enum) {
@@ -71,6 +74,13 @@ pub const App = struct {
     uploaded: bool = false,
     upload_status: ?[]const u8 = null,
     upload_ok: bool = false,
+    /// Subtitles: a transcription under way, its job's project, and edits.
+    transcribing: bool = false,
+    transcribe_seq: u64 = 0,
+    transcribe_for: ?*Project = null,
+    sub_status: ?[]const u8 = null,
+    cue_text: ui.TextBuffer = .{},
+    cue_edit_for: ?usize = null,
     recorder: capture.Recorder,
     displays: [8]capture.Display = undefined,
     display_count: usize = 0,
@@ -107,6 +117,8 @@ pub const App = struct {
         if (a.exported) |p| a.gpa.free(p);
         if (a.upload_status) |p| a.gpa.free(p);
         if (a.s3_message) |p| a.gpa.free(p);
+        if (a.sub_status) |p| a.gpa.free(p);
+        a.cue_text.deinit();
         a.s3_endpoint.deinit();
         a.s3_region.deinit();
         a.s3_bucket.deinit();
@@ -157,6 +169,10 @@ pub const App = struct {
 
     /// Back to the library, the edits saved.
     pub fn closeProject(a: *App) void {
+        a.transcribe_seq += 1;
+        a.transcribing = false;
+        a.transcribe_for = null;
+        a.cue_edit_for = null;
         if (a.project) |p| {
             if (p.dirty) p.save() catch {};
             p.deinit();
@@ -193,6 +209,11 @@ pub const App = struct {
         if (e.failed) |why| a.export_failed = why else {
             if (a.exported) |old| a.gpa.free(old);
             a.exported = a.gpa.dupe(u8, e.out) catch null;
+            if (a.project) |pr| {
+                if (pr.subtitle_style.burn_in and pr.subtitles.items.len > 0) {
+                    a.setSubStatus("Subtitles merged into export.mp4.", .{});
+                }
+            }
         }
         e.deinit();
         a.exporting = null;
@@ -227,6 +248,140 @@ pub const App = struct {
         for (p.zooms.items) |*z| z.scale = p.style.zoom;
         p.changed();
         a.presets_open = false;
+    }
+
+    fn setSubStatus(a: *App, comptime fmt: []const u8, args: anytype) void {
+        if (a.sub_status) |old| a.gpa.free(old);
+        a.sub_status = if (fmt.len == 0) null else std.fmt.allocPrint(a.gpa, fmt, args) catch null;
+    }
+
+    /// Asks for speech permission and transcribes the edited timeline.
+    pub fn startTranscribe(a: *App) void {
+        const p = a.project orelse return;
+        if (a.transcribing) return;
+        a.transcribe_for = p;
+        switch (transcribe.authStatus()) {
+            .authorized => a.beginTranscribe(),
+            .not_determined => {
+                a.setSubStatus("Allow speech recognition…", .{});
+                transcribe.requestAuth(@ptrCast(a), authDone);
+                a.redraw();
+            },
+            .denied, .restricted => {
+                a.setSubStatus("Speech recognition is not allowed. Enable it in System Settings, Privacy & Security.", .{});
+                a.redraw();
+            },
+        }
+    }
+
+    fn authDone(ctx: *anyopaque, status: transcribe.AuthStatus) void {
+        const a: *App = @ptrCast(@alignCast(ctx));
+        if (a.project == null or a.transcribe_for != a.project) return;
+        if (status == .authorized) a.beginTranscribe() else {
+            a.setSubStatus("Speech recognition is not allowed. Enable it in System Settings, Privacy & Security.", .{});
+            a.redraw();
+        }
+    }
+
+    fn beginTranscribe(a: *App) void {
+        const p = a.project orelse return;
+        const comp = audio.composition(p.video, p.timeline.slices.items) orelse {
+            a.setSubStatus("This recording has no audio to transcribe.", .{});
+            a.redraw();
+            return;
+        };
+        a.transcribe_seq += 1;
+        a.transcribing = true;
+        a.transcribe_for = p;
+        a.setSubStatus("Transcribing audio…", .{});
+        transcribe.start(comp, p.subtitle_language, a.transcribe_seq, @ptrCast(a), transcribeDone);
+        a.redraw();
+    }
+
+    fn transcribeDone(ctx: *anyopaque, seq: u64, cues: []const subtitles.Cue, err: ?[]const u8) void {
+        const a: *App = @ptrCast(@alignCast(ctx));
+        if (a.transcribe_seq != seq) return;
+        a.transcribing = false;
+        const p = a.project orelse return;
+        if (a.transcribe_for != p) return;
+        a.transcribe_for = null;
+        if (err) |why| {
+            a.setSubStatus("Transcription failed: {s}", .{why});
+        } else if (cues.len == 0) {
+            a.setSubStatus("No speech was found.", .{});
+        } else {
+            p.setSubtitles(cues);
+            a.setSubStatus("Generated {d} subtitle cues.", .{cues.len});
+            a.panel = .subtitles;
+            a.cue_edit_for = null;
+        }
+        a.redraw();
+    }
+
+    pub fn cancelTranscribe(a: *App) void {
+        if (!a.transcribing) return;
+        a.transcribe_seq += 1;
+        a.transcribing = false;
+        a.transcribe_for = null;
+        a.setSubStatus("Transcription cancelled.", .{});
+        a.redraw();
+    }
+
+    pub fn clearSubtitles(a: *App) void {
+        const p = a.project orelse return;
+        p.clearSubtitles();
+        a.cue_edit_for = null;
+        a.setSubStatus("", .{});
+        a.redraw();
+    }
+
+    /// Exports the video with the cues burned in, enabling burn-in if needed.
+    pub fn mergeSubtitlesIntoVideo(a: *App) void {
+        const p = a.project orelse return;
+        if (a.exporting != null) return;
+        if (p.subtitles.items.len == 0) {
+            a.setSubStatus("No subtitles to merge.", .{});
+            a.redraw();
+            return;
+        }
+        if (!p.subtitle_style.burn_in or !p.subtitle_style.visible) {
+            p.edit();
+            p.subtitle_style.burn_in = true;
+            p.subtitle_style.visible = true;
+            p.changed();
+        }
+        a.startExport();
+        a.redraw();
+    }
+
+    /// Writes the cues as export.srt beside the recording.
+    pub fn exportSrt(a: *App) void {
+        const p = a.project orelse return;
+        if (p.subtitles.items.len == 0) {
+            a.setSubStatus("No subtitles to export.", .{});
+            a.redraw();
+            return;
+        }
+        const srt = subtitles.toSrt(a.gpa, p.subtitles.items) catch return;
+        defer a.gpa.free(srt);
+        const vtt = subtitles.toVtt(a.gpa, p.subtitles.items) catch return;
+        defer a.gpa.free(vtt);
+        const srt_path = std.fs.path.join(a.gpa, &.{ p.dir, "export.srt" }) catch return;
+        defer a.gpa.free(srt_path);
+        const vtt_path = std.fs.path.join(a.gpa, &.{ p.dir, "export.vtt" }) catch return;
+        defer a.gpa.free(vtt_path);
+        std.Io.Dir.cwd().writeFile(a.io, .{ .sub_path = srt_path, .data = srt }) catch {
+            a.setSubStatus("Could not write export.srt.", .{});
+            a.redraw();
+            return;
+        };
+        std.Io.Dir.cwd().writeFile(a.io, .{ .sub_path = vtt_path, .data = vtt }) catch {
+            a.setSubStatus("Could not write export.vtt.", .{});
+            a.redraw();
+            return;
+        };
+        a.setSubStatus("Saved export.srt and export.vtt.", .{});
+        a.redraw();
     }
 
     /// Opens the S3 settings dialog with the saved values.
