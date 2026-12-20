@@ -15,6 +15,8 @@ extern "c" fn CGPreflightScreenCaptureAccess() bool;
 extern "c" fn CGRequestScreenCaptureAccess() bool;
 extern "c" fn CGMainDisplayID() u32;
 extern "c" fn dispatch_queue_create(label: [*:0]const u8, attr: ?*anyopaque) ?*anyopaque;
+extern "c" fn dispatch_async_f(queue: ?*anyopaque, ctx: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
+extern "c" fn dispatch_sync_f(queue: ?*anyopaque, ctx: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" fn getpid() c_int;
 extern "c" const SCStreamFrameInfoStatus: av.Object;
 
@@ -54,6 +56,40 @@ pub fn requestMicrophone(r: *Recorder) void {
         }
     }.f);
     objc.msg(void, objc.class("AVCaptureDevice"), "requestAccessForMediaType:completionHandler:", .{ av.AVMediaTypeAudio, @as(*anyopaque, @ptrCast(&block)) });
+}
+
+/// The camera's permission: 0 not asked, 1 restricted, 2 denied, 3 allowed.
+pub fn cameraAccess() isize {
+    return objc.msg(objc.NSInteger, objc.class("AVCaptureDevice"), "authorizationStatusForMediaType:", .{av.AVMediaTypeVideo});
+}
+
+/// Whether a camera is attached.
+pub fn cameraAvailable() bool {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    return objc.msg(?av.Object, objc.class("AVCaptureDevice"), "defaultDeviceWithMediaType:", .{av.AVMediaTypeVideo}) != null;
+}
+
+/// Asks for the camera: only when the user turns it on.
+pub fn requestCamera(r: *Recorder) void {
+    if (cameraAccess() != 0) return;
+    var block = objc.Block(Recorder, &.{bool}).init(r, struct {
+        fn f(self: *Recorder, granted: bool) void {
+            objc.dispatchMain(self, if (granted) struct {
+                fn g(ctx: ?*anyopaque) callconv(.c) void {
+                    const me: *Recorder = @ptrCast(@alignCast(ctx));
+                    me.notify();
+                }
+            }.g else struct {
+                fn g(ctx: ?*anyopaque) callconv(.c) void {
+                    const me: *Recorder = @ptrCast(@alignCast(ctx));
+                    me.camera_enabled = false;
+                    me.notify();
+                }
+            }.g);
+        }
+    }.f);
+    objc.msg(void, objc.class("AVCaptureDevice"), "requestAccessForMediaType:completionHandler:", .{ av.AVMediaTypeVideo, @as(*anyopaque, @ptrCast(&block)) });
 }
 
 /// A display, as the capture screen lists them.
@@ -122,6 +158,25 @@ pub const Recorder = struct {
     /// The writer's track for each kind of buffer the stream gives
     /// (0 screen, 1 audio, 2 microphone).
     tracks: [3]?usize = .{ null, null, null },
+    /// Whether the webcam overlay is recorded beside the screen.
+    camera_enabled: bool = false,
+    camera_error: []const u8 = "",
+    camera_path: []const u8 = "",
+    camera_session: ?av.Object = null,
+    camera_input: ?av.Object = null,
+    camera_output: ?av.Object = null,
+    camera_delegate: ?av.Object = null,
+    camera_queue: ?*anyopaque = null,
+    camera_writer: ?writer.Writer = null,
+    camera_first: ?f64 = null,
+    camera_last: f64 = 0,
+    camera_width: u32 = 0,
+    camera_height: u32 = 0,
+    camera_started: bool = false,
+    camera_stopping: std.atomic.Value(bool) = .init(false),
+    camera_running: std.atomic.Value(bool) = .init(false),
+    camera_control_queue: ?*anyopaque = null,
+    camera_failed: bool = false,
     cursor: std.ArrayList(rec.CursorSample) = .empty,
     /// The first frame's and the last frame's host time.
     first: ?f64 = null,
@@ -134,10 +189,13 @@ pub const Recorder = struct {
     needs_relaunch: bool = false,
 
     pub fn deinit(r: *Recorder) void {
+        r.stopCamera();
+        r.cameraRelease();
         r.clearWindows();
         r.windows.deinit(r.gpa);
         r.cursor.deinit(r.gpa);
         if (r.dir.len > 0) r.gpa.free(r.dir);
+        if (r.camera_path.len > 0) r.gpa.free(r.camera_path);
     }
 
     fn notify(r: *Recorder) void {
@@ -148,6 +206,15 @@ pub const Recorder = struct {
         r.state = .failed;
         r.failure = why;
         r.notify();
+    }
+
+    fn failStart(r: *Recorder, why: []const u8) void {
+        r.cleanup();
+        if (r.writer) |*w| {
+            w.deinit();
+            r.writer = null;
+        }
+        r.fail(why);
     }
 
     fn clearWindows(r: *Recorder) void {
@@ -200,6 +267,15 @@ pub const Recorder = struct {
         r.pending = .start;
         r.cursor.clearRetainingCapacity();
         r.first = null;
+        r.camera_error = "";
+        r.camera_first = null;
+        r.camera_last = 0;
+        r.camera_width = 0;
+        r.camera_height = 0;
+        r.camera_stopping.store(false, .release);
+        r.camera_running.store(false, .release);
+        r.camera_started = false;
+        r.camera_failed = false;
         r.state = .starting;
         // Not CGPreflightScreenCaptureAccess: its answer holds until the app
         // restarts, so a permission just given would still read as off.
@@ -292,6 +368,20 @@ pub const Recorder = struct {
             n_tracks += 1;
         }
         r.writer = writer.Writer.create(video, .{ .width = pw, .height = ph, .fps = 60, .codec = .hevc, .realtime = true, .bitrate = 40_000_000, .audio_tracks = n_tracks }) catch return r.fail("The video encoder could not start.");
+        if (r.camera_enabled) {
+            if (cameraAccess() == 3 and cameraAvailable()) {
+                if (r.camera_path.len > 0) r.gpa.free(r.camera_path);
+                r.camera_path = std.fs.path.join(r.gpa, &.{ r.dir, "camera.mp4" }) catch "";
+                if (r.camera_path.len > 0) {
+                    std.Io.Dir.cwd().deleteFile(std.Io.Threaded.global_single_threaded.io(), r.camera_path) catch {};
+                    r.startCamera() catch {
+                        r.camera_error = "The camera could not start; recording without it.";
+                    };
+                }
+            } else if (cameraAccess() != 3) {
+                r.camera_error = "Camera access isn't allowed; recording without it.";
+            } else r.camera_error = "No camera found; recording without it.";
+        }
 
         const config = objc.new("SCStreamConfiguration");
         defer objc.release(config);
@@ -321,7 +411,7 @@ pub const Recorder = struct {
         // Every kind on one queue: the writer is only ever touched there.
         for (r.tracks, 0..) |track, kind| {
             if (kind > 0 and track == null) continue;
-            if (!objc.msg(bool, stream, "addStreamOutput:type:sampleHandlerQueue:error:", .{ output, @as(objc.NSInteger, @intCast(kind)), queue, &err })) return r.fail("The screen stream could not start.");
+            if (!objc.msg(bool, stream, "addStreamOutput:type:sampleHandlerQueue:error:", .{ output, @as(objc.NSInteger, @intCast(kind)), queue, &err })) return r.failStart("The screen stream could not start.");
         }
         var block = objc.Block(Recorder, &.{?av.Object}).init(r, started);
         objc.msg(void, stream, "startCaptureWithCompletionHandler:", .{@as(*anyopaque, @ptrCast(&block))});
@@ -329,6 +419,153 @@ pub const Recorder = struct {
         const mask: u64 = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7);
         var mblock = objc.Block(Recorder, &.{av.Object}).init(r, onEvent);
         r.monitor = objc.retain(objc.msg(av.Object, objc.class("NSEvent"), "addGlobalMonitorForEventsMatchingMask:handler:", .{ mask, @as(*anyopaque, @ptrCast(&mblock)) }));
+    }
+
+    /// Sets up the webcam session and its separate camera.mp4 writer.
+    fn startCamera(r: *Recorder) !void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const device = objc.msg(?av.Object, objc.class("AVCaptureDevice"), "defaultDeviceWithMediaType:", .{av.AVMediaTypeVideo}) orelse return error.NoCamera;
+        var err: ?av.Object = null;
+        const input = objc.msg(?av.Object, objc.msg(av.Object, objc.class("AVCaptureDeviceInput"), "alloc", .{}), "initWithDevice:error:", .{ device, &err }) orelse return error.CameraInput;
+        r.camera_input = input;
+        errdefer r.cameraRelease();
+        const session = objc.msg(av.Object, objc.msg(av.Object, objc.class("AVCaptureSession"), "alloc", .{}), "init", .{});
+        r.camera_session = session;
+        objc.msg(void, session, "beginConfiguration", .{});
+        const preset = objc.nsString("AVCaptureSessionPreset1280x720");
+        if (objc.msg(bool, session, "canSetSessionPreset:", .{preset})) objc.msg(void, session, "setSessionPreset:", .{preset});
+        if (!objc.msg(bool, session, "canAddInput:", .{input})) return error.CameraInput;
+        objc.msg(void, session, "addInput:", .{input});
+        const output = objc.msg(av.Object, objc.msg(av.Object, objc.class("AVCaptureVideoDataOutput"), "alloc", .{}), "init", .{});
+        r.camera_output = output;
+        objc.msg(void, output, "setAlwaysDiscardsLateVideoFrames:", .{true});
+        const settings = av.dict(&.{av.kCVPixelBufferPixelFormatTypeKey}, &.{av.number(av.bgra)});
+        objc.msg(void, output, "setVideoSettings:", .{settings});
+        if (!objc.msg(bool, session, "canAddOutput:", .{output})) return error.CameraOutput;
+        objc.msg(void, session, "addOutput:", .{output});
+        const cls = objc.defineClass(.{ .name = "NanoloomCameraOutput", .protocols = &.{"AVCaptureVideoDataOutputSampleBufferDelegate"}, .methods = &.{
+            .{ .name = "captureOutput:didOutputSampleBuffer:fromConnection:", .imp = &cameraDidOutput, .types = "v@:@@@" },
+        } });
+        const delegate = objc.msg(av.Object, objc.msg(av.Object, cls, "alloc", .{}), "init", .{});
+        r.camera_delegate = delegate;
+        objc.setZig(delegate, r);
+        const queue = dispatch_queue_create("nanoloom.camera.frames", null);
+        r.camera_queue = queue;
+        objc.msg(void, output, "setSampleBufferDelegate:queue:", .{ delegate, queue });
+        objc.msg(void, session, "commitConfiguration", .{});
+        // startRunning blocks until the camera runs: on its own control
+        // queue, so the UI and the screen stream don't wait for it.
+        const control = dispatch_queue_create("nanoloom.camera.control", null);
+        r.camera_control_queue = control;
+        r.camera_started = true;
+        if (control) |q| {
+            dispatch_async_f(q, r, cameraStartWork);
+        } else {
+            cameraStartWork(r);
+        }
+    }
+
+    fn cameraStartWork(ctx: ?*anyopaque) callconv(.c) void {
+        const r: *Recorder = @ptrCast(@alignCast(ctx orelse return));
+        if (r.camera_stopping.load(.acquire)) return;
+        if (r.camera_session) |s| {
+            objc.msg(void, s, "startRunning", .{});
+            r.camera_running.store(true, .release);
+        }
+    }
+
+    fn cameraStopWork(ctx: ?*anyopaque) callconv(.c) void {
+        const r: *Recorder = @ptrCast(@alignCast(ctx orelse return));
+        if (r.camera_running.load(.acquire)) {
+            if (r.camera_session) |s| objc.msg(void, s, "stopRunning", .{});
+            r.camera_running.store(false, .release);
+        }
+    }
+
+    fn cameraDidOutput(obj: av.Object, _: objc.SEL, _: av.Object, sb: *anyopaque, _: av.Object) callconv(.c) void {
+        const r = objc.getZig(Recorder, obj) orelse return;
+        if (r.camera_stopping.load(.acquire) or r.camera_failed) return;
+        if (!av.CMSampleBufferIsValid(sb)) return;
+        const pb = av.CMSampleBufferGetImageBuffer(sb) orelse return;
+        const t = av.CMSampleBufferGetPresentationTimeStamp(sb).seconds();
+        if (r.camera_writer == null) {
+            const pw = av.CVPixelBufferGetWidth(pb);
+            const ph = av.CVPixelBufferGetHeight(pb);
+            if (pw == 0 or ph == 0) return;
+            r.camera_writer = writer.Writer.create(r.camera_path, .{ .width = pw, .height = ph, .fps = 30, .codec = .hevc, .realtime = true, .bitrate = 5_000_000, .audio_tracks = 0, .delete_existing = false }) catch {
+                r.camera_failed = true;
+                return;
+            };
+            r.camera_width = @intCast(pw);
+            r.camera_height = @intCast(ph);
+        }
+        if (r.camera_writer) |*w| {
+            if (w.append(pb, t)) {
+                if (r.camera_first == null) r.camera_first = t;
+                r.camera_last = t;
+            }
+        }
+    }
+
+    fn cameraDrainNoop(_: ?*anyopaque) callconv(.c) void {}
+
+    fn stopCamera(r: *Recorder) void {
+        r.camera_stopping.store(true, .release);
+        if (r.camera_started) {
+            // The serial control queue runs the pending start first (if it
+            // hasn't), then this stop; stopping a session that never started
+            // is skipped by the running flag.
+            if (r.camera_control_queue) |q| {
+                dispatch_sync_f(q, r, cameraStopWork);
+            } else cameraStopWork(r);
+            r.camera_started = false;
+        }
+        // Wait for a sample callback already running on the camera queue
+        // before closing its writer.
+        if (r.camera_queue) |q| dispatch_sync_f(q, null, cameraDrainNoop);
+        if (r.camera_failed and r.camera_error.len == 0) r.camera_error = "The camera encoder could not start.";
+        if (r.camera_writer) |*w| {
+            if (r.camera_last > 0) w.endAt(r.camera_last + 1.0 / 30.0);
+            w.finish() catch {};
+            w.deinit();
+            r.camera_writer = null;
+        }
+    }
+
+    fn cameraRelease(r: *Recorder) void {
+        if (r.camera_writer) |*w| {
+            w.deinit();
+            r.camera_writer = null;
+        }
+        if (r.camera_session) |s| {
+            objc.release(s);
+            r.camera_session = null;
+        }
+        if (r.camera_output) |o| {
+            objc.release(o);
+            r.camera_output = null;
+        }
+        if (r.camera_delegate) |d| {
+            objc.setZig(d, null);
+            objc.release(d);
+            r.camera_delegate = null;
+        }
+        if (r.camera_input) |i| {
+            objc.release(i);
+            r.camera_input = null;
+        }
+        if (r.camera_control_queue) |q| {
+            objc.dispatch_release(q);
+            r.camera_control_queue = null;
+        }
+        if (r.camera_queue) |q| {
+            objc.dispatch_release(q);
+            r.camera_queue = null;
+        }
+        r.camera_started = false;
+        r.camera_stopping.store(false, .release);
+        r.camera_running.store(false, .release);
     }
 
     /// The item of `content`'s `list` whose `key` is `id`.
@@ -351,8 +588,7 @@ pub const Recorder = struct {
         }.f else struct {
             fn f(ctx: ?*anyopaque) callconv(.c) void {
                 const self: *Recorder = @ptrCast(@alignCast(ctx));
-                self.cleanup();
-                self.fail("The screen stream would not start.");
+                self.failStart("The screen stream would not start.");
             }
         }.f);
     }
@@ -394,6 +630,7 @@ pub const Recorder = struct {
     }
 
     fn cleanup(r: *Recorder) void {
+        r.stopCamera();
         if (r.monitor) |m| {
             objc.msg(void, objc.class("NSEvent"), "removeMonitor:", .{m});
             objc.release(m);
@@ -406,6 +643,7 @@ pub const Recorder = struct {
             objc.release(o);
         }
         r.output = null;
+        r.cameraRelease();
     }
 
     /// Stops recording; the video and recording.json are saved, then `changed`.
@@ -444,12 +682,17 @@ pub const Recorder = struct {
             if (s.t < first - 0.05) continue;
             samples.append(r.gpa, .{ .t = @max(0, s.t - first), .x = s.x, .y = s.y, .down = s.down }) catch break;
         }
+        const webcam: ?rec.WebcamTrack = if (r.camera_first) |cf| blk: {
+            if (r.camera_width == 0 or r.camera_height == 0) break :blk null;
+            break :blk .{ .file = "camera.mp4", .offset = first - cf, .width = r.camera_width, .height = r.camera_height };
+        } else null;
         const recording: rec.Recording = .{
             .width = @intCast(w.width),
             .height = @intCast(w.height),
             .fps = 60,
             .duration = @max(0.1, r.last - first),
             .points_width = @floatCast(r.frame.size.width),
+            .webcam = webcam,
             .cursor = samples.items,
         };
         rec.save(r.gpa, r.io, r.dir, recording) catch return r.fail("recording.json could not be written.");

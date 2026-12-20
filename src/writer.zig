@@ -21,6 +21,9 @@ pub const Options = struct {
     /// AAC tracks: 0, or 1 (export's mix), or 2 (capture: system audio and
     /// the microphone).
     audio_tracks: u2 = 0,
+    /// Delete an existing file at the path first (off when another thread
+    /// already did, as for the webcam).
+    delete_existing: bool = true,
 };
 
 /// Where more audio comes from when the writer wants it before the next
@@ -45,7 +48,7 @@ pub const Writer = struct {
     pub fn create(path: []const u8, o: Options) !Writer {
         const pool = objc.Pool.push();
         defer pool.pop();
-        std.Io.Dir.cwd().deleteFile(std.Io.Threaded.global_single_threaded.io(), path) catch {};
+        if (o.delete_existing) std.Io.Dir.cwd().deleteFile(std.Io.Threaded.global_single_threaded.io(), path) catch {};
         var err: ?av.Object = null;
         const writer = objc.msg(?av.Object, objc.class("AVAssetWriter"), "assetWriterWithURL:fileType:error:", .{ av.fileUrl(path), av.AVFileTypeMPEG4, &err }) orelse {
             std.log.err("nanoloom: writer: {s}", .{av.errorText(err)});

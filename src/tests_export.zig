@@ -69,3 +69,43 @@ test "an edited recording exports at the canvas's size and the timeline's length
     try std.testing.expectEqual(@as(f64, 2), again.timeline.slices.items[1].speed);
     _ = canvas;
 }
+
+test "a recording's webcam is composited into the export" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = "/tmp/nanoloom-test-export-webcam";
+    try testvideo.recordingWithWebcam(gpa, io, dir, 2);
+    const p = try Project.open(gpa, io, dir);
+    defer p.deinit();
+    try std.testing.expect(p.webcam_path != null);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), p.webcam_offset, 1e-9);
+    p.style.padding = 0;
+    p.style.radius = 0;
+    p.style.cursor_visible = false;
+    p.style.camera_visible = true;
+    p.style.camera_corner = 3;
+    p.style.camera_size = 0.3;
+    p.style.camera_radius = 0;
+    p.style.camera_mirror = false;
+    p.zooms.clearRetainingCapacity();
+    p.changed();
+    const out = dir ++ "/export.mp4";
+    const e = try Export.start(gpa, p, out, 200);
+    defer e.deinit();
+    while (!e.step(10)) {}
+    try std.testing.expectEqual(@as(?[]const u8, null), e.failed);
+    var r = try reader.Reader.open(out, 0.5);
+    defer r.deinit();
+    const pb = r.at(0.5) orelse return error.NoFrame;
+    // Bottom-right bubble, green webcam.
+    _ = av.CVPixelBufferLockBaseAddress(pb, 1);
+    defer _ = av.CVPixelBufferUnlockBaseAddress(pb, 1);
+    const base = av.CVPixelBufferGetBaseAddress(pb).?;
+    const stride = av.CVPixelBufferGetBytesPerRow(pb);
+    const px = 320 - 8 - 60 + 30;
+    const py = 200 - 8 - 60 + 30;
+    const b = base[py * stride + px * 4 + 0];
+    const g = base[py * stride + px * 4 + 1];
+    const rr = base[py * stride + px * 4 + 2];
+    try std.testing.expect(g > 180 and rr < 90 and b < 90);
+}

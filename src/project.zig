@@ -35,6 +35,9 @@ pub const Project = struct {
     subtitles: std.ArrayList(subtitles.Cue) = .empty,
     subtitle_style: subtitles.Style = .{},
     subtitle_language: []const u8 = "",
+    /// A recorded webcam (`camera.mp4`) and its offset from source time 0.
+    webcam_path: ?[]const u8 = null,
+    webcam_offset: f64 = 0,
     selection: Selection = .none,
     motion: ?motion_mod.Motion = null,
     undos: std.ArrayList(Snapshot) = .empty,
@@ -60,6 +63,11 @@ pub const Project = struct {
         }
         p.subtitle_style = p.rec.subtitle_style orelse .{};
         p.subtitle_language = try a.dupe(u8, p.rec.subtitle_language);
+        if (p.rec.webcam) |wb| {
+            const file = if (wb.file.len > 0) wb.file else "camera.mp4";
+            p.webcam_path = try std.fs.path.join(a, &.{ p.dir, file });
+            p.webcam_offset = wb.offset;
+        }
         if (p.rec.timeline) |tl| {
             try p.timeline.slices.appendSlice(gpa, tl.slices);
         } else {

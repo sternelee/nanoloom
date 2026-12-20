@@ -270,6 +270,24 @@ fn motionPanel(c: *ui.Context, a: *App) void {
     _ = slider(c, a, "Cursor size", &p.style.cursor_size, 0.5, 3, "{d:.1}×");
     _ = slider(c, a, "Cursor smoothing", &p.style.cursor_smoothing, 0, 1, "{d:.2}");
     toggle(c, a, "Click ripple", &p.style.click_ripple);
+    if (p.webcam_path != null) {
+        section(c, "WEBCAM");
+        toggle(c, a, "Show webcam", &p.style.camera_visible);
+        {
+            ui.text(c, "Position", .{ .size = 12.5 });
+            const pos_labels = [_][]const u8{ "↖", "↗", "↙", "↘" };
+            var pos_sel: usize = @min(3, p.style.camera_corner);
+            if (ui.segmented(c, &pos_labels, &pos_sel)) {
+                p.edit();
+                p.style.camera_corner = @intCast(pos_sel);
+                p.changed();
+            }
+        }
+        _ = slider(c, a, "Webcam size", &p.style.camera_size, 0.12, 0.45, "{d:.2}");
+        toggle(c, a, "Mirror webcam", &p.style.camera_mirror);
+        toggle(c, a, "Circular webcam", &p.style.camera_circle);
+        if (!p.style.camera_circle) _ = slider(c, a, "Webcam rounding", &p.style.camera_radius, 0, 0.5, "{d:.2}");
+    }
 }
 
 fn subtitlesPanel(c: *ui.Context, a: *App) void {

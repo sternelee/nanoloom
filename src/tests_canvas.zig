@@ -75,3 +75,56 @@ test "the canvas: background, padded screen, cursor; a zoom magnifies" {
     const white = at(zoomed, t.scale, zx, 135);
     try std.testing.expect(white[0] > 230 and white[1] > 230 and white[2] > 230);
 }
+
+test "a webcam bubble draws in its corner, square-cropped and mirrored" {
+    const gpa = std.testing.allocator;
+    const px = try gpa.alloc(u8, testvideo.width * testvideo.height * 4);
+    defer gpa.free(px);
+    testvideo.frame(px, 1.0);
+    // A 64×64 webcam picture: left half blue, right half red.
+    const cam = try gpa.alloc(u8, 64 * 64 * 4);
+    defer gpa.free(cam);
+    for (0..64) |y| for (0..64) |x| {
+        const i = (y * 64 + x) * 4;
+        const right = x >= 32;
+        cam[i + 0] = if (right) 0 else 255;
+        cam[i + 1] = 0;
+        cam[i + 2] = if (right) 255 else 0;
+        cam[i + 3] = 255;
+    };
+    var s: Scene = .{ .art = .{ .gpa = gpa }, .frame = .{
+        .screen = .{ .width = testvideo.width, .height = testvideo.height, .bgra = px },
+        .src_w = testvideo.width,
+        .src_h = testvideo.height,
+        .points_width = testvideo.width / 2,
+        .style = .{ .background = 1, .shadow = 0, .padding = 0, .cursor_visible = false, .camera_visible = true, .camera_corner = 3, .camera_size = 0.3, .camera_mirror = false, .camera_radius = 0 },
+        .camera = .{},
+        .cursor = .{ -1, -1 },
+        .clicks = &.{},
+        .t = 1,
+        .webcam = .{ .width = 64, .height = 64, .bgra = cam },
+    } };
+    defer s.art.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, Scene.view), .{ .width = 480, .height = 270 });
+    defer t.deinit();
+    t.settle(0.1);
+    const flat = try t.render(gpa);
+    defer flat.deinit(gpa);
+    const r = canvas.cameraRect(480, 270, 0.3, 3);
+    // Right half of the unmirrored picture is red: left-middle of the bubble is blue, right-middle red.
+    const left = at(flat, t.scale, r.x + r.w * 0.25, r.y + r.h * 0.5);
+    const right = at(flat, t.scale, r.x + r.w * 0.75, r.y + r.h * 0.5);
+    try std.testing.expect(left[0] > 180 and left[2] < 80);
+    try std.testing.expect(right[2] > 180 and right[0] < 80);
+    // Mirrored: the halves swap.
+    s.frame.style.camera_mirror = true;
+    t.settle(0.05);
+    const mirrored = try t.render(gpa);
+    defer mirrored.deinit(gpa);
+    const mleft = at(mirrored, t.scale, r.x + r.w * 0.25, r.y + r.h * 0.5);
+    try std.testing.expect(mleft[2] > 180 and mleft[0] < 80);
+    // Top-left corner moves the bubble.
+    const tl = canvas.cameraRect(480, 270, 0.3, 0);
+    try std.testing.expect(tl.x < 20 and tl.y < 20);
+}

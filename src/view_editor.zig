@@ -146,5 +146,6 @@ fn preview(c: *ui.Context, a: *App) void {
         .out_t = pl.t,
         .subtitles = p.subtitles.items,
         .subtitle_style = p.subtitle_style,
+        .webcam = if (pl.cameraAt(src)) |pb| av.texture(pb) else null,
     });
 }

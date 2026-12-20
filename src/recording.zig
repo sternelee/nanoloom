@@ -13,6 +13,16 @@ pub const KeyPress = struct { t: f64, keys: []const u8 };
 pub const ZoomSegment = struct { start: f64, end: f64, scale: f32 };
 pub const CameraTrack = struct { lead: f64 };
 
+/// A recorded webcam beside the screen: its file in the recording's folder,
+/// where its first frame falls on the screen's clock (seconds; negative if
+/// the camera started after the first screen frame), and its size.
+pub const WebcamTrack = struct {
+    file: []const u8 = "camera.mp4",
+    offset: f64 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
 /// recording.json, field for field.
 pub const Recording = struct {
     width: u32,
@@ -29,6 +39,7 @@ pub const Recording = struct {
     subtitle_language: []const u8 = "",
     color: []const u8 = "srgb",
     camera: ?CameraTrack = null,
+    webcam: ?WebcamTrack = null,
     timeline: ?struct { slices: []const timeline.Slice } = null,
     keys: []const KeyPress = &.{},
 };

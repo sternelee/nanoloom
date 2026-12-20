@@ -254,3 +254,31 @@ test "S3 settings: the dialog opens, saves a config and says it is connected" {
     try std.testing.expect(!a.s3.configured());
     try std.testing.expect(t.hasText("S3 settings…"));
 }
+
+test "a webcam recording exposes picture-in-picture controls" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const home = "/tmp/nanoloom-test-ui-webcam";
+    std.Io.Dir.cwd().deleteTree(io, home) catch {};
+    const dir = home ++ "/Movies/Shitty Screen Studio/recording-1792477921";
+    try testvideo.recordingWithWebcam(gpa, io, dir, 2);
+    theme.apply(false);
+    var a = try App.init(gpa, io, home);
+    defer a.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&a, view.view), .{ .width = 1240, .height = 820, .theme = theme.ui() });
+    defer t.deinit();
+    t.settle(0.2);
+    try t.clickText(a.entries[0].when);
+    t.settle(0.2);
+    try std.testing.expect(a.project != null and a.project.?.webcam_path != null);
+    try t.clickText("Motion");
+    t.settle(0.1);
+    try std.testing.expect(t.hasText("Show webcam") and t.hasText("Mirror webcam") and t.hasText("Circular webcam"));
+    t.scroll(1100, 500, -600);
+    t.settle(0.1);
+    try t.clickText("Circular webcam");
+    t.settle(0.1);
+    try std.testing.expect(a.project.?.style.camera_circle);
+    try t.screenshot("/tmp/nanoloom-editor-webcam.png");
+}

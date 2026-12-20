@@ -15,6 +15,10 @@ const jump = 1.5;
 pub const Player = struct {
     path: []const u8,
     reader: ?reader.Reader = null,
+    /// The recorded webcam file, its offset, and the decoder for it.
+    camera_path: ?[]const u8 = null,
+    camera_offset: f64 = 0,
+    camera: ?reader.Reader = null,
     /// Output time.
     t: f64 = 0,
     playing: bool = false,
@@ -25,6 +29,7 @@ pub const Player = struct {
 
     pub fn deinit(p: *Player) void {
         if (p.reader) |*r| r.deinit();
+        if (p.camera) |*r| r.deinit();
         if (p.sound) |*s| s.deinit();
     }
 
@@ -48,6 +53,21 @@ pub const Player = struct {
         }
         const r = &(p.reader orelse return null);
         return r.at(src);
+    }
+
+    /// The webcam's frame at source time `src` (null when none was recorded).
+    pub fn cameraAt(p: *Player, src: f64) ?av.CVPixelBufferRef {
+        const path = p.camera_path orelse return null;
+        const ct = src + p.camera_offset;
+        if (ct < 0) return null;
+        const t = ct;
+        const stale = if (p.camera) |*r| !r.reaches(t) or (if (r.current) |c| t - c.t > jump else false) else true;
+        if (stale) {
+            if (p.camera) |*r| r.deinit();
+            p.camera = reader.Reader.open(path, @max(0, t - 0.05)) catch null;
+        }
+        const r = &(p.camera orelse return null);
+        return r.at(t);
     }
 
     pub fn toggle(p: *Player, tl: timeline.Timeline) void {

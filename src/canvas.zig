@@ -97,6 +97,8 @@ pub const Frame = struct {
     out_t: f64 = 0,
     subtitles: []const subtitles.Cue = &.{},
     subtitle_style: subtitles.Style = .{},
+    /// The recorded webcam's frame, when there is one.
+    webcam: ?ui.Texture = null,
 };
 
 /// The screen's place in a `w` × `h` canvas before the zoom.
@@ -215,9 +217,54 @@ pub fn draw(c: *ui.Context, a: *Art, w: f32, h: f32, f: Frame) void {
             ui.texture(c, abs(.{ .x = x, .y = y, .w = size_w, .h = size_h }), tex, .{ 0, 0, 1, 1 }, 1);
         }
     }
+    if (st.camera_visible) if (f.webcam) |cam| drawWebcam(c, w, h, st, cam);
     if (f.subtitle_style.visible) {
         if (subtitles.cueAt(f.subtitles, f.out_t)) |cue| drawSubtitle(c, w, h, f.subtitle_style, cue);
     }
+}
+
+/// The webcam bubble's box on a `w` × `h` canvas.
+pub fn cameraRect(w: f32, h: f32, size_frac: f32, corner: u8) ui.Rect {
+    const short = @min(w, h);
+    const size = short * std.math.clamp(size_frac, 0.08, 0.6);
+    const margin = short * 0.04;
+    const right = corner == 1 or corner == 3;
+    const bottom = corner >= 2;
+    return .{
+        .x = if (right) w - margin - size else margin,
+        .y = if (bottom) h - margin - size else margin,
+        .w = size,
+        .h = size,
+    };
+}
+
+/// Draws the webcam picture in a rounded or circular bubble, cover-cropped
+/// to a square, optionally mirrored, with a soft shadow and a thin rim.
+fn drawWebcam(c: *ui.Context, w: f32, h: f32, st: style_mod.Style, tex: ui.Texture) void {
+    if (tex.width == 0 or tex.height == 0) return;
+    const r = cameraRect(w, h, st.camera_size, st.camera_corner);
+    const radius = if (st.camera_circle) r.w / 2 else r.w * std.math.clamp(st.camera_radius, 0, 0.5);
+    // Cover-crop the source to the square bubble.
+    const tr = @as(f32, @floatFromInt(tex.width)) / @as(f32, @floatFromInt(@max(tex.height, 1)));
+    var uv: [4]f32 = if (tr > 1) .{ 0.5 - 0.5 / tr, 0, 0.5 + 0.5 / tr, 1 } else .{ 0, 0.5 - 0.5 * tr, 1, 0.5 + 0.5 * tr };
+    if (st.camera_mirror) {
+        const left_u = uv[0];
+        const right_u = uv[2];
+        uv[0] = 1 - left_u;
+        uv[2] = 1 - right_u;
+    }
+    const s = style_mod.unit(w, h);
+    const style: ui.Style = .{
+        .absolute = true,
+        .offset = .{ .x = r.x, .y = r.y },
+        .width = .{ .px = r.w },
+        .height = .{ .px = r.h },
+        .radius = radius,
+        .border = ui.Color.white.alpha(0.45),
+        .border_width = @max(1, 1.5 * s),
+        .shadow = .{ .color = .{ .a = 0.35 }, .blur = 22 * s, .y = 8 * s },
+    };
+    ui.texture(c, style, tex, uv, 1);
 }
 
 /// Draws one subtitle cue near the top or bottom of the canvas, above the

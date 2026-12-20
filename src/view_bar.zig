@@ -61,6 +61,13 @@ fn choosing(c: *ui.Context, a: *App) void {
                 if (r.microphone) capture.requestMicrophone(r);
             }
         }
+        if (capture.cameraAvailable()) {
+            const denied = capture.cameraAccess() == 2 or capture.cameraAccess() == 1;
+            if (tool(c, if (r.camera_enabled) "camera.fill" else "camera", if (denied) "Camera blocked" else "Camera", r.camera_enabled and !denied)) {
+                r.camera_enabled = !r.camera_enabled and !denied;
+                if (r.camera_enabled) capture.requestCamera(r);
+            }
+        }
         divider(c);
         const what = ui.div(c).column().grow().gap(2);
         {
@@ -77,6 +84,7 @@ fn choosing(c: *ui.Context, a: *App) void {
                 } else ui.text(c, "Pick a window below", .{ .size = 12.5, .color = theme.muted }),
             }
             if (a.recorder.state == .failed) ui.text(c, if (a.recorder.needs_relaunch) "Allow Screen Recording in System Settings, then reopen nanoloom: macOS applies it only then." else a.recorder.failure, .{ .size = 11, .color = theme.danger, .wrap = true });
+            if (a.recorder.camera_enabled and a.recorder.camera_error.len > 0) ui.text(c, a.recorder.camera_error, .{ .size = 10.5, .color = theme.danger, .wrap = true });
         }
         if (a.recorder.state == .failed and a.recorder.needs_relaunch) {
             const re = ui.div(c).row().gap(8).itemsCenter().px(16).py(10).roundedFull().bg(theme.accent).control();

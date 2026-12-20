@@ -130,3 +130,37 @@ pub fn recording(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, seconds: f
     }
     try rec.save(gpa, io, dir, .{ .width = width, .height = height, .fps = fps, .duration = seconds, .points_width = width / 2, .cursor = cursor.items });
 }
+
+/// A 64×64 solid green webcam video in `dir/camera.mp4`.
+pub fn webcamVideo(gpa: std.mem.Allocator, dir: []const u8, seconds: f64) !void {
+    const path = try std.fs.path.join(gpa, &.{ dir, "camera.mp4" });
+    defer gpa.free(path);
+    var w = try writer.Writer.create(path, .{ .width = 64, .height = 64, .fps = fps });
+    defer w.deinit();
+    const buf = try gpa.alloc(u8, 64 * 64 * 4);
+    defer gpa.free(buf);
+    for (0..64 * 64) |i| {
+        buf[i * 4 + 0] = 0;
+        buf[i * 4 + 1] = 255;
+        buf[i * 4 + 2] = 0;
+        buf[i * 4 + 3] = 255;
+    }
+    const n: usize = @intFromFloat(seconds * fps);
+    for (0..n) |i| {
+        const t = @as(f64, @floatFromInt(i)) / fps;
+        if (!w.appendBgra(buf, 64 * 4, t)) return error.Append;
+    }
+    try w.finish();
+}
+
+/// A recording with a webcam beside it: its metadata points at camera.mp4.
+pub fn recordingWithWebcam(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, seconds: f64) !void {
+    try recording(gpa, io, dir, seconds);
+    try webcamVideo(gpa, dir, seconds);
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const r = try rec.load(arena_state.allocator(), io, dir);
+    var with_cam = r;
+    with_cam.webcam = .{ .file = "camera.mp4", .offset = 0, .width = 64, .height = 64 };
+    try rec.save(gpa, io, dir, with_cam);
+}

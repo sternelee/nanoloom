@@ -33,6 +33,9 @@ pub const Export = struct {
     sound_comp: ?av.Object = null,
     sound_t: f64 = 0,
     tester: ui.Tester = undefined,
+    /// The webcam's frames (when recorded).
+    camera: ?reader.Reader = null,
+    camera_offset: f64 = 0,
     art: canvas.Art,
     frame: canvas.Frame,
     failed: ?[]const u8 = null,
@@ -50,6 +53,11 @@ pub const Export = struct {
         errdefer if (comp) |o| objc.release(o);
         var sound: ?audio.Mix = if (comp) |o| audio.Mix.open(o) catch null else null;
         errdefer if (sound) |*m| m.deinit();
+        const cam = if (p.webcam_path) |cp| reader.Reader.open(cp, @max(0, p.webcam_offset + p.timeline.toSource(0))) catch null else null;
+        errdefer if (cam) |r0| {
+            var rr = r0;
+            rr.deinit();
+        };
         var w = try writer.Writer.create(out, .{ .width = size[0], .height = size[1], .fps = fps, .bitrate = @divTrunc(@as(i64, size[0]) * size[1] * fps, 4), .audio_tracks = if (sound != null) 1 else 0 });
         errdefer w.deinit();
         e.* = .{
@@ -64,6 +72,8 @@ pub const Export = struct {
             .writer = w,
             .sound = sound,
             .sound_comp = comp,
+            .camera = cam,
+            .camera_offset = p.webcam_offset,
             .art = .{ .gpa = gpa },
             .frame = .{ .screen = null, .src_w = p.info.width, .src_h = p.info.height, .points_width = if (p.rec.points_width > 0) p.rec.points_width else @floatFromInt(p.info.width / 2), .style = p.style, .camera = .{}, .cursor = .{ -1, -1 }, .clicks = p.clicks, .t = 0, .out_t = 0, .subtitles = p.subtitles.items, .subtitle_style = exportSubtitleStyle(p) },
         };
@@ -80,6 +90,7 @@ pub const Export = struct {
         e.tester.deinit();
         e.art.deinit();
         e.reader.deinit();
+        if (e.camera) |*cr| cr.deinit();
         if (e.sound) |*m| m.deinit();
         if (e.sound_comp) |o| objc.release(o);
         e.writer.deinit();
@@ -108,6 +119,8 @@ pub const Export = struct {
             e.frame.out_t = t;
             e.frame.subtitles = p.subtitles.items;
             e.frame.subtitle_style = exportSubtitleStyle(p);
+            const camera_t = src + e.camera_offset;
+            e.frame.webcam = if (camera_t >= 0) (if (e.camera) |*cr| if (cr.at(camera_t)) |pb| av.texture(pb) else null else null) else null;
             e.tester.frame();
             const pixels = e.tester.render(e.gpa) catch return e.fail("could not draw a frame");
             defer pixels.deinit(e.gpa);

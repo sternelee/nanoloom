@@ -156,7 +156,7 @@ pub const App = struct {
         a.closeProject();
         const p = Project.open(a.gpa, a.io, dir) catch return;
         a.project = p;
-        a.player = .{ .path = p.video };
+        a.player = .{ .path = p.video, .camera_path = p.webcam_path, .camera_offset = p.webcam_offset };
         a.screen = .editor;
         a.panel = .design;
         a.bg_tab = switch (@import("style.zig").fillOf(p.style)) {

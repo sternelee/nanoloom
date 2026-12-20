@@ -19,8 +19,8 @@ pub const backgrounds = [_]Background{
 
 /// macOS's own wallpapers, by file name in /System/Library/Desktop Pictures.
 pub const wallpapers = [_][]const u8{
-    "Sonoma",   "iMac Blue", "iMac Purple", "iMac Pink",   "iMac Orange",     "iMac Yellow", "iMac Green",
-    "iMac Silver", "Mac Blue", "Mac Purple", "Mac Pink", "Mac Yellow", "Radial Sky Blue",
+    "Sonoma",      "iMac Blue", "iMac Purple", "iMac Pink", "iMac Orange", "iMac Yellow",     "iMac Green",
+    "iMac Silver", "Mac Blue",  "Mac Purple",  "Mac Pink",  "Mac Yellow",  "Radial Sky Blue",
 };
 
 /// Solid colors for the background, as Screen Studio's Color tab offers.
@@ -126,9 +126,14 @@ pub const Style = struct {
     /// 0 slow, 0.5 default, 1 fast: the pace of zooms and pans together.
     camera_speed: f32 = 0.5,
     camera_visible: bool = true,
+    /// Webcam bubble size as a fraction of the canvas's short side.
     camera_size: f32 = 0.24,
+    /// 0 top left, 1 top right, 2 bottom left, 3 bottom right.
     camera_corner: u8 = 3,
     camera_circle: bool = false,
+    camera_mirror: bool = true,
+    /// Corner rounding as a fraction of the bubble's size (ignored when circular).
+    camera_radius: f32 = 0.16,
     keys_visible: bool = true,
     keys_position: u8 = 4,
     /// nanoloom's own: a solid color or a picture (a file) instead of the
