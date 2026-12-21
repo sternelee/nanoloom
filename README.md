@@ -8,7 +8,7 @@ A screen recorder and editor for macOS, built on [nanoui](https://github.com/jus
 
 Record a display or a window. nanoloom logs your cursor and clicks as you go, so the edit can zoom where you worked. Then trim, speed up, dress and export.
 
-- **Capture:** a floating capture bar, as Screen Studio's. It records a display or one window, with an optional webcam overlay recorded beside it. ScreenCaptureKit records into HEVC, with the system's sound and the microphone (macOS 15) as AAC tracks. The system cursor is left out, because nanoloom draws its own. The bar stays out of the recording.
+- **Capture:** a floating capture bar, as Screen Studio's. It records a whole display, a dragged region of it, or one window (pick from the list of open windows), with an optional webcam overlay recorded beside it. ScreenCaptureKit records into HEVC, with the system's sound and the microphone (macOS 15) as AAC tracks. The system cursor is left out, because nanoloom draws its own. The bar stays out of the recording.
 - **Webcam:** toggle Camera in the capture bar. The editor draws it as a picture-in-picture bubble, with corner position, size, mirroring, circular or rounded shape, and a separate camera file beside `screen.mp4` so it stays editable.
 - **Library:** recordings live in `~/Movies/Shitty Screen Studio`, the same library the reference uses, in the same format (`screen.mp4` and `recording.json`). Recordings made with either app open in the other.
 - **Timeline:** split at the playhead, remove clips, trim a clip by dragging its edges, and set a clip's speed from 0.5× to 4×. Undo and redo.

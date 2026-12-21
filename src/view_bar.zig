@@ -11,7 +11,7 @@ const av = @import("av.zig");
 const capture = @import("capture.zig");
 const App = @import("app.zig").App;
 
-pub const width: f64 = 800;
+pub const width: f64 = 920;
 pub const height: f64 = 76;
 pub const list_height: f64 = 300;
 
@@ -50,6 +50,7 @@ fn choosing(c: *ui.Context, a: *App) void {
         }
         divider(c);
         if (tool(c, "display", "Display", a.bar_mode == .display)) a.setBarMode(.display);
+        if (tool(c, "rectangle.dashed", "Region", a.bar_mode == .region)) a.setBarMode(.region);
         if (tool(c, "macwindow", "Window", a.bar_mode == .window)) a.setBarMode(.window);
         divider(c);
         const r = &a.recorder;
@@ -69,15 +70,24 @@ fn choosing(c: *ui.Context, a: *App) void {
             }
         }
         divider(c);
-        const what = ui.div(c).column().grow().gap(2);
+        const what = ui.div(c).column().grow().gap(2).control();
         {
             defer what.end();
             switch (a.bar_mode) {
                 .display => if (a.display_count > 0) {
                     const d = a.displays[a.display];
                     ui.text(c, if (d.main) "Main Display" else c.print("Display {d}", .{a.display + 1}), .{ .size = 13, .weight = .semibold });
-                    ui.text(c, c.print("{d}×{d}", .{ @as(u32, @intFromFloat(d.width)), @as(u32, @intFromFloat(d.height)) }), .{ .size = 11, .color = theme.muted, .mono = true });
+                    if (a.display_count > 1) {
+                        ui.text(c, c.print("{d}×{d} · click to switch", .{ @as(u32, @intFromFloat(d.width)), @as(u32, @intFromFloat(d.height)) }), .{ .size = 11, .color = theme.muted, .mono = true });
+                    } else ui.text(c, c.print("{d}×{d}", .{ @as(u32, @intFromFloat(d.width)), @as(u32, @intFromFloat(d.height)) }), .{ .size = 11, .color = theme.muted, .mono = true });
                 },
+                .region => if (a.region) |rg| {
+                    ui.text(c, c.print("Region · Display {d}", .{@as(usize, blk: {
+                        for (a.displays[0..a.display_count], 0..) |dd, i| if (dd.id == rg.display.id) break :blk i + 1;
+                        break :blk 1;
+                    })}), .{ .size = 13, .weight = .semibold });
+                    ui.text(c, c.print("{d}×{d} · click to reselect", .{ @as(u32, @intFromFloat(rg.w)), @as(u32, @intFromFloat(rg.h)) }), .{ .size = 11, .color = theme.muted, .mono = true });
+                } else ui.text(c, "Drag a region on the screen", .{ .size = 12.5, .color = theme.muted }),
                 .window => if (a.barWindow()) |w| {
                     ui.text(c, w.app, .{ .size = 13, .weight = .semibold });
                     ui.text(c, if (w.title.len > 0) w.title else "Untitled window", .{ .size = 11, .color = theme.muted });
@@ -85,6 +95,16 @@ fn choosing(c: *ui.Context, a: *App) void {
             }
             if (a.recorder.state == .failed) ui.text(c, if (a.recorder.needs_relaunch) "Allow Screen Recording in System Settings, then reopen nanoloom: macOS applies it only then." else a.recorder.failure, .{ .size = 11, .color = theme.danger, .wrap = true });
             if (a.recorder.camera_enabled and a.recorder.camera_error.len > 0) ui.text(c, a.recorder.camera_error, .{ .size = 10.5, .color = theme.danger, .wrap = true });
+            if (what.clicked()) {
+                switch (a.bar_mode) {
+                    .display => if (a.display_count > 1) {
+                        a.display = (a.display + 1) % a.display_count;
+                        a.redraw();
+                    },
+                    .region => a.openRegionPicker(),
+                    .window => {},
+                }
+            }
         }
         if (a.recorder.state == .failed and a.recorder.needs_relaunch) {
             const re = ui.div(c).row().gap(8).itemsCenter().px(16).py(10).roundedFull().bg(theme.accent).control();
@@ -94,7 +114,7 @@ fn choosing(c: *ui.Context, a: *App) void {
             ui.text(c, "Quit & Reopen", .{ .size = 13, .weight = .semibold, .color = .{ .r = 1, .g = 1, .b = 1 } });
             return;
         }
-        const ready = a.bar_mode == .display or a.barWindow() != null;
+        const ready = a.bar_mode == .display or (a.bar_mode == .region and a.region != null) or a.barWindow() != null;
         const starting = a.recorder.state == .starting;
         const press = motion.frame(c, .{ .press = .{ .scale = 0.94 }, .hover = .{ .scale = 1.03 }, .transition = .{ .spring = motion.Spring.bouncy } });
         const rec = ui.div(c).row().gap(8).itemsCenter().px(16).py(10).roundedFull().bg(if (ready and !starting) theme.danger else theme.danger.alpha(0.35)).control().motion(press);
@@ -138,6 +158,7 @@ fn recording(c: *ui.Context, a: *App) void {
     ui.text(c, c.print("{d}:{d:0>2}", .{ secs / 60, secs % 60 }), .{ .size = 16, .weight = .semibold, .mono = true });
     ui.text(c, if (a.recorder.state == .saving) "Saving…" else switch (a.recorder.source) {
         .display => "Recording the display",
+        .region => "Recording a region",
         .window => "Recording a window",
     }, .{ .size = 12.5, .color = theme.muted });
     ui.spacer(c);

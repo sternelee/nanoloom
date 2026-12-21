@@ -145,15 +145,24 @@ fn setup(c: *ui.Context, a: *App, width: ?f32) void {
         ui.text(c, c.print("{d}×{d}", .{ @as(u32, @intFromFloat(d.width)), @as(u32, @intFromFloat(d.height)) }), .{ .size = 11.5, .color = theme.muted, .mono = true });
     }
     {
-        const f = ui.div(c).row().wFull().pt(4);
+        const f = ui.div(c).row().wFull().pt(4).gap(8).wrapRows(8);
         defer f.end();
         const busy = a.recorder.state == .starting or a.recorder.state == .saving;
         if (ui.button(c, if (busy) "Starting…" else "Start recording", .{ .variant = .primary, .size = 13, .icon = "record.circle" }).clicked and !busy) {
             a.bar_mode = .display;
             a.openBar();
         }
+        if (ui.button(c, "Region…", .{ .size = 13, .icon = "rectangle.dashed" }).clicked and !busy) {
+            a.bar_mode = .display;
+            a.openBar();
+            a.openRegionPicker();
+        }
+        if (ui.button(c, "Window…", .{ .size = 13, .icon = "macwindow" }).clicked and !busy) {
+            a.bar_mode = .window;
+            a.openBar();
+        }
     }
-    ui.text(c, "A capture bar opens: record a display or a window, and stop from it.", .{ .size = 11.5, .color = theme.faint, .wrap = true });
+    ui.text(c, "A capture bar opens: record a display, a region, or a window, and stop from it.", .{ .size = 11.5, .color = theme.faint, .wrap = true });
     // Why the last take didn't start, on its own line, the width of the card.
     if (a.recorder.state == .failed) {
         const w = ui.div(c).column().wFull().gap(4).p(10).rounded(8).bg(theme.danger.alpha(0.08)).border(theme.danger.alpha(0.3));

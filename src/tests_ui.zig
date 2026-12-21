@@ -151,10 +151,10 @@ test "the capture bar: Display or Window; a window picked from the list" {
     var a = try App.init(gpa, io, home);
     defer a.deinit();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&a, @import("view_bar.zig").view), .{ .width = 800, .height = 376, .theme = theme.ui() });
+    try t.init(gpa, .init(&a, @import("view_bar.zig").view), .{ .width = @as(f32, @floatCast(@import("view_bar.zig").width)), .height = 376, .theme = theme.ui() });
     defer t.deinit();
     t.settle(0.1);
-    try std.testing.expect(t.hasText("Display") and t.hasText("Window") and t.hasText("Record") and t.hasText("System audio"));
+    try std.testing.expect(t.hasText("Display") and t.hasText("Region") and t.hasText("Window") and t.hasText("Record") and t.hasText("System audio"));
     try t.clickText("System audio");
     t.settle(0.1);
     try std.testing.expect(!a.recorder.system_audio);
@@ -200,7 +200,7 @@ test "a take that couldn't start says why across the card, in a narrow window to
 
     // The capture bar says the same, with Quit & Reopen for Record.
     var b: ui.Tester = undefined;
-    try b.init(gpa, .init(&a, @import("view_bar.zig").view), .{ .width = 800, .height = 76, .theme = theme.ui() });
+    try b.init(gpa, .init(&a, @import("view_bar.zig").view), .{ .width = @as(f32, @floatCast(@import("view_bar.zig").width)), .height = 76, .theme = theme.ui() });
     defer b.deinit();
     b.settle(0.1);
     try b.screenshot("/tmp/nanoloom-bar-relaunch.png");
@@ -281,4 +281,30 @@ test "a webcam recording exposes picture-in-picture controls" {
     t.settle(0.1);
     try std.testing.expect(a.project.?.style.camera_circle);
     try t.screenshot("/tmp/nanoloom-editor-webcam.png");
+}
+
+test "the region picker drags a clear rectangle and maps it to the display" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    theme.apply(false);
+    var a = try App.init(gpa, io, "/tmp/nanoloom-test-region-ui");
+    defer a.deinit();
+    a.displays[0] = .{ .id = 7, .x = 100, .y = 50, .width = 400, .height = 300, .scale = 2, .main = true };
+    a.display_count = 1;
+    a.region_pick_display = 0;
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&a, @import("view_region.zig").view), .{ .width = 400, .height = 300, .theme = theme.ui() });
+    defer t.deinit();
+    t.settle(0.1);
+    try std.testing.expect(t.containsText("Drag to select a region"));
+    t.drag(50, 40, 250, 180);
+    t.settle(0.1);
+    const rg = a.region orelse return error.NoRegion;
+    try std.testing.expectEqual(@as(u32, 7), rg.display.id);
+    try std.testing.expectApproxEqAbs(@as(f64, 150), rg.x, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 90), rg.y, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 200), rg.w, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 140), rg.h, 1e-6);
+    try std.testing.expectEqual(@as(@TypeOf(a.bar_mode), .region), a.bar_mode);
+    try t.screenshot("/tmp/nanoloom-region-picker.png");
 }

@@ -90,8 +90,15 @@ pub const App = struct {
     window: ?*nanoui.Window = null,
     /// The capture bar's window, and what it records.
     bar: ?*nanoui.Window = null,
-    bar_mode: enum { display, window } = .display,
+    bar_mode: enum { display, region, window } = .display,
     bar_window: ?u32 = null,
+    /// What the region picker chose, and the transparent overlay picking it.
+    region: ?capture.Region = null,
+    region_window: ?*nanoui.Window = null,
+    region_pick_display: usize = 0,
+    region_dragging: bool = false,
+    region_from: [2]f32 = .{ 0, 0 },
+    region_to: [2]f32 = .{ 0, 0 },
     /// When recording started (host time), for the bar's clock.
     rec_started: f64 = 0,
 
@@ -497,8 +504,76 @@ pub const App = struct {
         nanoui.shell.showInFolder(path);
     }
 
+    /// Opens the transparent region picker over the chosen display. The bar
+    /// steps aside until a rectangle is dragged (or Escape cancels).
+    pub fn openRegionPicker(a: *App) void {
+        if (a.display_count == 0) return;
+        const app = a.nanoapp orelse return;
+        const idx = @min(a.display, a.display_count - 1);
+        a.region_pick_display = idx;
+        a.region_dragging = false;
+        const d = a.displays[idx];
+        if (a.region_window == null) {
+            a.region_window = app.newWindow(.{
+                .title = "Select a region",
+                .width = d.width,
+                .height = d.height,
+                .min_width = 1,
+                .min_height = 1,
+                .resizable = false,
+                .title_bar = .hidden,
+                .decorations = false,
+                .transparent = true,
+                .always_on_top = true,
+                .level = .screen_saver,
+                .skip_taskbar = true,
+                .visible = false,
+                .theme = @import("theme.zig").ui(),
+                .content = .{ .view = .init(a, @import("view_region.zig").view) },
+            }) catch return;
+            // nanoui's macOS window leaves `transparent` to the view: make
+            // the NSWindow and its surface see-through so the dimmed screen
+            // and the clear selection show the real display behind.
+            if (a.region_window) |rw| {
+                const objc = nanoui.objc;
+                if (rw.surface) |s| s.setTransparent(true);
+                objc.msg(void, rw.nswindow, "setOpaque:", .{objc.NO});
+                objc.msg(void, rw.nswindow, "setBackgroundColor:", .{objc.msg(objc.Object, objc.class("NSColor"), "clearColor", .{})});
+                objc.msg(void, rw.nswindow, "setHasShadow:", .{objc.NO});
+            }
+        }
+        const w = a.region_window orelse return;
+        w.setFrame(.{ .x = d.x, .y = d.y, .width = d.width, .height = d.height });
+        if (a.bar) |b| b.hide();
+        w.focus();
+        w.redraw();
+        a.redraw();
+    }
+
+    /// A valid drag finished: keep the region, show the bar in Region mode.
+    pub fn finishRegion(a: *App, x_local: f64, y_local: f64, w: f64, h: f64) void {
+        if (a.region_pick_display >= a.display_count) {
+            a.cancelRegionPicker();
+            return;
+        }
+        const d = a.displays[a.region_pick_display];
+        a.region = .{ .display = d, .x = d.x + x_local, .y = d.y + y_local, .w = w, .h = h };
+        a.bar_mode = .region;
+        a.region_dragging = false;
+        if (a.region_window) |rw| rw.hide();
+        if (a.bar) |b| b.focus();
+        a.redrawAll();
+    }
+
+    pub fn cancelRegionPicker(a: *App) void {
+        a.region_dragging = false;
+        if (a.region_window) |w| w.hide();
+        if (a.bar) |b| b.focus();
+        a.redrawAll();
+    }
+
     /// Shows the capture bar (the main window steps aside), as Screen
-    /// Studio's: Display or Window, then Record.
+    /// Studio's: Display, Region or Window, then Record.
     pub fn openBar(a: *App) void {
         a.recorder.changed = .{ .ctx = a, .func = recorderChanged };
         if (a.bar == null) {
@@ -545,6 +620,10 @@ pub const App = struct {
     }
 
     pub fn setBarMode(a: *App, mode: @TypeOf(a.bar_mode)) void {
+        if (mode == .region) {
+            a.openRegionPicker();
+            return;
+        }
         a.bar_mode = mode;
         if (mode == .window) a.recorder.listWindows();
         a.sizeBar();
@@ -562,6 +641,7 @@ pub const App = struct {
     pub fn record(a: *App) void {
         const source: capture.Source = switch (a.bar_mode) {
             .display => if (a.display_count > 0) .{ .display = a.displays[a.display] } else return,
+            .region => if (a.region) |rg| .{ .region = rg } else return,
             .window => if (a.barWindow()) |w| .{ .window = w.id } else return,
         };
         var buf: [1100]u8 = undefined;

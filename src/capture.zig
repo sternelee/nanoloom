@@ -92,8 +92,9 @@ pub fn requestCamera(r: *Recorder) void {
     objc.msg(void, objc.class("AVCaptureDevice"), "requestAccessForMediaType:completionHandler:", .{ av.AVMediaTypeVideo, @as(*anyopaque, @ptrCast(&block)) });
 }
 
-/// A display, as the capture screen lists them.
-pub const Display = struct { id: u32, width: f64, height: f64, scale: f64, main: bool };
+/// A display, as the capture screen lists them. `x` and `y` are its top
+/// left in points in the primary screen's top-left coordinate space.
+pub const Display = struct { id: u32, x: f64 = 0, y: f64 = 0, width: f64, height: f64, scale: f64, main: bool };
 
 /// The displays, the main one first (NSScreen: no permission needed).
 pub fn displays(buf: []Display) []Display {
@@ -101,7 +102,11 @@ pub fn displays(buf: []Display) []Display {
     defer pool.pop();
     const screens = objc.msg(av.Object, objc.class("NSScreen"), "screens", .{});
     const n = @min(buf.len, objc.msg(objc.NSUInteger, screens, "count", .{}));
+    if (n == 0) return buf[0..0];
     const main_id = CGMainDisplayID();
+    // NSScreen frames are bottom-up from the primary screen's bottom; the
+    // capture stream, the overlay window and the cursor use top-left.
+    const primary_height = objc.msg(av.CGRect, objc.msg(av.Object, screens, "objectAtIndex:", .{@as(objc.NSUInteger, 0)}), "frame", .{}).size.height;
     var k: usize = 0;
     for (0..n) |i| {
         const s = objc.msg(av.Object, screens, "objectAtIndex:", .{@as(objc.NSUInteger, i)});
@@ -109,7 +114,15 @@ pub fn displays(buf: []Display) []Display {
         const num = objc.msg(?av.Object, desc, "objectForKey:", .{objc.nsString("NSScreenNumber")}) orelse continue;
         const id: u32 = @intCast(objc.msg(c_uint, num, "unsignedIntValue", .{}));
         const f = objc.msg(av.CGRect, s, "frame", .{});
-        buf[k] = .{ .id = id, .width = f.size.width, .height = f.size.height, .scale = objc.msg(f64, s, "backingScaleFactor", .{}), .main = id == main_id };
+        buf[k] = .{
+            .id = id,
+            .x = f.origin.x,
+            .y = primary_height - (f.origin.y + f.size.height),
+            .width = f.size.width,
+            .height = f.size.height,
+            .scale = objc.msg(f64, s, "backingScaleFactor", .{}),
+            .main = id == main_id,
+        };
         k += 1;
     }
     std.mem.sort(Display, buf[0..k], {}, struct {
@@ -125,8 +138,17 @@ pub const no_access = "macOS isn't letting nanoloom record the screen. Allow it 
 
 pub const State = enum { idle, starting, recording, saving, failed };
 
-/// What to record: a display, or one window (its id).
-pub const Source = union(enum) { display: Display, window: u32 };
+/// A rectangle of a display, in points from the primary screen's top left.
+pub const Region = struct {
+    display: Display,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+};
+
+/// What to record: a display, a region of one, or one window (its id).
+pub const Source = union(enum) { display: Display, region: Region, window: u32 };
 
 /// A window that can be recorded, as the capture bar lists them.
 pub const WindowInfo = struct { id: u32, app: []const u8, title: []const u8, width: f64, height: f64 };
@@ -303,6 +325,25 @@ pub const Recorder = struct {
         }.f);
     }
 
+    /// A screen filter that leaves nanoloom's own windows (the capture bar,
+    /// the region picker) out of the recording.
+    fn displayFilter(content: av.Object, d: av.Object) av.Object {
+        const me = getpid();
+        var mine: [1]av.Object = undefined;
+        var n: usize = 0;
+        const apps = objc.msg(av.Object, content, "applications", .{});
+        for (0..objc.msg(objc.NSUInteger, apps, "count", .{})) |i| {
+            const app = objc.msg(av.Object, apps, "objectAtIndex:", .{@as(objc.NSUInteger, i)});
+            if (objc.msg(c_int, app, "processID", .{}) == me) {
+                mine[0] = app;
+                n = 1;
+                break;
+            }
+        }
+        const excluded = objc.msg(av.Object, objc.class("NSArray"), "arrayWithObjects:count:", .{ @as(*const anyopaque, @ptrCast(&mine)), @as(objc.NSUInteger, n) });
+        return objc.msg(av.Object, objc.alloc("SCContentFilter"), "initWithDisplay:excludingApplications:exceptingWindows:", .{ d, excluded, objc.msg(av.Object, objc.class("NSArray"), "array", .{}) });
+    }
+
     /// On the main thread, with the shareable content: the stream starts.
     fn begin(r: *Recorder) void {
         const pool = objc.Pool.push();
@@ -318,26 +359,24 @@ pub const Recorder = struct {
         const main_screen = objc.msg(av.Object, objc.msg(av.Object, objc.class("NSScreen"), "screens", .{}), "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
         r.primary_height = objc.msg(av.CGRect, main_screen, "frame", .{}).size.height;
         var scale: f64 = objc.msg(f64, main_screen, "backingScaleFactor", .{});
+        var source_rect: ?av.CGRect = null;
         const filter = switch (r.source) {
             .display => |want| blk: {
                 const d = find(content, "displays", "displayID", want.id) orelse return r.fail("That display isn't there any more.");
                 r.frame = objc.msg(av.CGRect, d, "frame", .{});
                 scale = want.scale;
-                // nanoloom's own windows (the capture bar) stay out of it.
-                const me = getpid();
-                var mine: [1]av.Object = undefined;
-                var n: usize = 0;
-                const apps = objc.msg(av.Object, content, "applications", .{});
-                for (0..objc.msg(objc.NSUInteger, apps, "count", .{})) |i| {
-                    const app = objc.msg(av.Object, apps, "objectAtIndex:", .{@as(objc.NSUInteger, i)});
-                    if (objc.msg(c_int, app, "processID", .{}) == me) {
-                        mine[0] = app;
-                        n = 1;
-                        break;
-                    }
-                }
-                const excluded = objc.msg(av.Object, objc.class("NSArray"), "arrayWithObjects:count:", .{ @as(*const anyopaque, @ptrCast(&mine)), @as(objc.NSUInteger, n) });
-                break :blk objc.msg(av.Object, objc.alloc("SCContentFilter"), "initWithDisplay:excludingApplications:exceptingWindows:", .{ d, excluded, objc.msg(av.Object, objc.class("NSArray"), "array", .{}) });
+                break :blk displayFilter(content, d);
+            },
+            .region => |want| blk: {
+                const d = find(content, "displays", "displayID", want.display.id) orelse return r.fail("That display isn't there any more.");
+                const df = objc.msg(av.CGRect, d, "frame", .{});
+                r.frame = .{ .origin = .{ .x = want.x, .y = want.y }, .size = .{ .width = want.w, .height = want.h } };
+                source_rect = .{
+                    .origin = .{ .x = want.x - df.origin.x, .y = want.y - df.origin.y },
+                    .size = .{ .width = want.w, .height = want.h },
+                };
+                scale = want.display.scale;
+                break :blk displayFilter(content, d);
             },
             .window => |id| blk: {
                 const w = find(content, "windows", "windowID", id) orelse return r.fail("That window isn't there any more.");
@@ -385,6 +424,7 @@ pub const Recorder = struct {
 
         const config = objc.new("SCStreamConfiguration");
         defer objc.release(config);
+        if (source_rect) |sr| objc.msg(void, config, "setSourceRect:", .{sr});
         objc.msg(void, config, "setWidth:", .{@as(objc.NSUInteger, pw)});
         objc.msg(void, config, "setHeight:", .{@as(objc.NSUInteger, ph)});
         objc.msg(void, config, "setMinimumFrameInterval:", .{av.CMTime{ .value = 1, .timescale = 60, .flags = 1 }});
