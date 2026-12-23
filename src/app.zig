@@ -17,6 +17,7 @@ const subtitles = @import("subtitles.zig");
 const transcribe = @import("transcribe.zig");
 const audio = @import("audio.zig");
 const snap = @import("snap.zig");
+const visual = @import("visual.zig");
 const ui = nanoui.ui;
 
 extern "c" fn time(t: ?*i64) i64;
@@ -113,6 +114,9 @@ pub const App = struct {
     region_snap_window: u32 = 0,
     region_snap_manual: bool = false,
     region_snap_last: [2]f32 = .{ -1e9, -1e9 },
+    /// Frozen screenshot of the chosen display for pixel-level visual
+    /// candidate detection (null when screen capture is unavailable).
+    region_bitmap: ?visual.Bitmap = null,
     /// When recording started (host time), for the bar's clock.
     rec_started: f64 = 0,
 
@@ -151,6 +155,7 @@ pub const App = struct {
         a.freeThumbs();
         for (a.wall_thumbs) |w| if (w) |pic| a.gpa.free(pic.bgra);
         a.recorder.deinit();
+        if (a.region_bitmap) |*b| b.deinit();
         a.region_snap.deinit();
         a.region_candidates.deinit(a.gpa);
         a.art.deinit();
@@ -527,6 +532,7 @@ pub const App = struct {
         if (a.display_count == 0) return;
         const app = a.nanoapp orelse return;
         a.hideRegionGuide();
+        if (a.bar) |b| b.hide();
         const idx = @min(a.display, a.display_count - 1);
         a.region_pick_display = idx;
         a.region_dragging = false;
@@ -539,6 +545,8 @@ pub const App = struct {
         a.region_snap_manual = false;
         a.region_snap_last = .{ -1e9, -1e9 };
         const d = a.displays[idx];
+        if (a.region_bitmap) |*b| b.deinit();
+        a.region_bitmap = visual.captureDisplay(a.gpa, d.id);
         if (a.region_window == null) {
             a.region_window = app.newWindow(.{
                 .title = "Select a region",
@@ -570,10 +578,62 @@ pub const App = struct {
         }
         const w = a.region_window orelse return;
         w.setFrame(.{ .x = d.x, .y = d.y, .width = d.width, .height = d.height });
-        if (a.bar) |b| b.hide();
         w.focus();
         w.redraw();
         a.redraw();
+    }
+
+    /// Appends a deduplicated region candidate (global coordinates).
+    fn addRegionCandidate(a: *App, rect: snap.Rect, kind: snap.Kind) void {
+        if (rect.area() < 64) return;
+        for (a.region_candidates.items) |c| {
+            if (c.rect.same(rect, 2) or snapRectIou(c.rect, rect) > 0.86) return;
+        }
+        a.region_candidates.append(a.gpa, .{ .rect = rect, .kind = kind }) catch {};
+    }
+
+    fn snapRectIou(a: snap.Rect, b: snap.Rect) f64 {
+        const inter = a.intersection(b) orelse return 0;
+        const ia = inter.area();
+        const ua = a.area() + b.area() - ia;
+        return if (ua > 0) ia / ua else 0;
+    }
+
+    /// Adds pixel-detected closed rectangles and long panels around the
+    /// cursor (MSnip's VisualDetector/VisualPanelDetector fallback).
+    fn addVisualCandidates(a: *App, d: capture.Display, x: f32, y: f32, win: ?snap.Window, include_rects: bool) void {
+        const bmp = if (a.region_bitmap) |*b| b else return;
+        if (bmp.width <= 0 or d.width <= 0) return;
+        const scale = @as(f64, @floatFromInt(bmp.width)) / d.width;
+        if (scale <= 0) return;
+        const display_local: snap.Rect = .{ .x = 0, .y = 0, .w = d.width, .h = d.height };
+        var limit = display_local;
+        if (win) |w| {
+            const x0 = @max(w.rect.x - d.x, 0);
+            const y0 = @max(w.rect.y - d.y, 0);
+            const x1 = @min(w.rect.x + w.rect.w - d.x, d.width);
+            const y1 = @min(w.rect.y + w.rect.h - d.y, d.height);
+            if (x1 - x0 >= 24 and y1 - y0 >= 24) {
+                limit = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+            }
+        }
+        const pt = [2]f64{ x, y };
+        if (include_rects) {
+            const vis = visual.detectVisualRects(a.gpa, pt, limit, bmp, scale) catch &.{};
+            defer if (vis.len > 0) a.gpa.free(vis);
+            for (vis) |r| {
+                if (r.w >= limit.w - 2 and r.h >= limit.h - 2) continue;
+                a.addRegionCandidate(.{ .x = d.x + r.x, .y = d.y + r.y, .w = r.w, .h = r.h }, .control);
+            }
+        }
+        // Panel/drawer frames are kept even when AX found a leaf, so the
+        // wheel can step from a button out to its enclosing sidebar/dialog.
+        const panels = visual.enclosingPanels(a.gpa, pt, limit, bmp, scale, &.{}) catch &.{};
+        defer if (panels.len > 0) a.gpa.free(panels);
+        for (panels) |r| {
+            if (r.w >= limit.w - 2 and r.h >= limit.h - 2) continue;
+            a.addRegionCandidate(.{ .x = d.x + r.x, .y = d.y + r.y, .w = r.w, .h = r.h }, .control);
+        }
     }
 
     /// Refreshes the snap candidates for the cursor at picker-local `x`, `y`.
@@ -583,38 +643,42 @@ pub const App = struct {
         const gx = d.x + x;
         const gy = d.y + y;
         const display_rect: snap.Rect = .{ .x = d.x, .y = d.y, .w = d.width, .h = d.height };
-        const win = a.region_snap.windowAt(gx, gy, display_rect) orelse {
-            a.region_candidates.clearRetainingCapacity();
-            a.region_snap_window = 0;
-            a.region_snap_index = 0;
-            a.region_snap_last = .{ x, y };
-            return;
-        };
-        const same_window = a.region_snap_window == win.id;
-        const moved = @abs(a.region_snap_last[0] - x) > 1 or @abs(a.region_snap_last[1] - y) > 1;
+        const win = a.region_snap.windowAt(gx, gy, display_rect);
+        const win_id: u32 = if (win) |w| w.id else 0;
+        const same_window = a.region_snap_window == win_id;
+        const moved = @abs(a.region_snap_last[0] - x) > 2 or @abs(a.region_snap_last[1] - y) > 2;
         // Once the user scrolled to a tier, keep that tier while the cursor
         // stays near the same spot (MSnip's manual tier anchor).
         if (same_window and a.region_snap_manual and a.region_candidates.items.len > 0 and
             @abs(a.region_snap_last[0] - x) <= 14 and @abs(a.region_snap_last[1] - y) <= 14) return;
-        const stale = !same_window or moved or a.region_candidates.items.len == 0;
+        const stale = !same_window or moved;
         if (!stale) return;
         if (!same_window or @abs(a.region_snap_last[0] - x) > 14 or @abs(a.region_snap_last[1] - y) > 14) {
             a.region_snap_manual = false;
         }
-        a.region_snap_window = win.id;
+        a.region_snap_window = win_id;
         a.region_snap_last = .{ x, y };
         a.region_candidates.clearRetainingCapacity();
-        const bounds = win.rect.intersection(display_rect) orelse win.rect;
-        const controls = snap.controlRects(a.gpa, win.pid, .{ gx, gy }, bounds) catch &.{};
-        defer if (controls.len > 0) a.gpa.free(controls);
-        for (controls) |r| {
-            const clipped = r.intersection(display_rect) orelse continue;
-            if (clipped.area() < 64) continue;
-            a.region_candidates.append(a.gpa, .{ .rect = clipped, .kind = .control }) catch break;
+
+        var has_controls = false;
+        if (win) |w| {
+            const bounds = w.rect.intersection(display_rect) orelse w.rect;
+            const controls = snap.controlRects(a.gpa, w.pid, .{ gx, gy }, bounds) catch &.{};
+            defer if (controls.len > 0) a.gpa.free(controls);
+            for (controls) |r| {
+                const clipped = r.intersection(display_rect) orelse continue;
+                if (clipped.area() < 64) continue;
+                const before = a.region_candidates.items.len;
+                a.addRegionCandidate(clipped, .control);
+                if (a.region_candidates.items.len > before) has_controls = true;
+            }
         }
-        const window_rect = win.rect.intersection(display_rect) orelse return;
-        if (a.region_candidates.items.len == 0 or !a.region_candidates.items[a.region_candidates.items.len - 1].rect.same(window_rect, 1)) {
-            a.region_candidates.append(a.gpa, .{ .rect = window_rect, .kind = .window }) catch {};
+        // Pixel detection fills in where AX has no compact leaf: cards,
+        // images, custom-drawn UI, or the desktop itself.
+        a.addVisualCandidates(d, x, y, win, !has_controls);
+        if (win) |w| {
+            const window_rect = w.rect.intersection(display_rect) orelse return;
+            a.addRegionCandidate(window_rect, .window);
         }
         if (!a.region_snap_manual) a.region_snap_index = 0;
     }
@@ -666,6 +730,8 @@ pub const App = struct {
         a.region_dragging = false;
         a.region_moved = false;
         a.clearRegionSnap();
+        if (a.region_bitmap) |*b| b.deinit();
+        a.region_bitmap = null;
         if (a.region_window) |rw| rw.hide();
         if (a.bar) |b| b.focus();
         a.redrawAll();
@@ -675,6 +741,8 @@ pub const App = struct {
         a.region_dragging = false;
         a.region_moved = false;
         a.clearRegionSnap();
+        if (a.region_bitmap) |*b| b.deinit();
+        a.region_bitmap = null;
         if (a.region_window) |w| w.hide();
         a.hideRegionGuide();
         if (a.bar) |b| b.focus();

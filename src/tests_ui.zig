@@ -366,3 +366,50 @@ test "region snap tiers step from control to enclosing window" {
     a.stepRegionSnap(1);
     try std.testing.expectEqual(@as(usize, 0), a.region_snap_index);
 }
+
+test "region picker falls back to pixel visual detection without AX" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    theme.apply(false);
+    var a = try App.init(gpa, io, "/tmp/nanoloom-test-region-visual");
+    defer a.deinit();
+    a.displays[0] = .{ .id = 7, .x = 0, .y = 0, .width = 300, .height = 220, .scale = 1, .main = true };
+    a.display_count = 1;
+    a.region_pick_display = 0;
+    // Synthetic screenshot with a bright framed card x 40..180, y 30..130.
+    const w: usize = 300;
+    const h: usize = 220;
+    const pixels = try gpa.alloc(u8, w * h * 4);
+    for (0..w * h) |i| {
+        pixels[i * 4 + 0] = 35;
+        pixels[i * 4 + 1] = 35;
+        pixels[i * 4 + 2] = 35;
+        pixels[i * 4 + 3] = 255;
+    }
+    for (30..131) |yy| {
+        for (40..181) |xx| {
+            if (yy < 32 or yy > 128 or xx < 42 or xx > 178) {
+                const i = (yy * w + xx) * 4;
+                pixels[i + 0] = 225;
+                pixels[i + 1] = 225;
+                pixels[i + 2] = 225;
+            }
+        }
+    }
+    if (a.region_bitmap) |*b| b.deinit();
+    a.region_bitmap = .{ .gpa = gpa, .width = w, .height = h, .stride = w * 4, .pixels = pixels };
+    // A frozen window owning the card, with a fake PID so AX yields nothing.
+    a.region_snap.deinit();
+    var wins = try gpa.alloc(snap.Window, 1);
+    wins[0] = .{ .id = 9, .pid = 999998, .layer = 0, .rect = .{ .x = 20, .y = 15, .w = 200, .h = 150 }, .owner = try gpa.dupe(u8, "Test") };
+    a.region_snap = .{ .gpa = gpa, .windows = wins };
+    a.refreshRegionSnap(100, 80);
+    try std.testing.expect(a.region_candidates.items.len >= 2);
+    var found = false;
+    for (a.region_candidates.items) |c| {
+        if (@abs(c.rect.x - 40) <= 3 and @abs(c.rect.y - 30) <= 3 and @abs(c.rect.w - 140) <= 4 and @abs(c.rect.h - 100) <= 4) found = true;
+    }
+    try std.testing.expect(found);
+    // The whole window remains the last, outermost tier.
+    try std.testing.expectEqual(snap.Kind.window, a.region_candidates.items[a.region_candidates.items.len - 1].kind);
+}
