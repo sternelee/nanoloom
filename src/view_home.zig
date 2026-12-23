@@ -182,20 +182,58 @@ fn setup(c: *ui.Context, a: *App, width: ?f32) void {
     }
 }
 
+fn permissionLine(c: *ui.Context, granted: bool) void {
+    const r = ui.div(c).row().gap(6).itemsCenter();
+    defer r.end();
+    _ = c.leaf(.{ .width = .{ .px = 6 }, .height = .{ .px = 6 }, .radius = 3, .background = if (granted) theme.success else theme.accent }, .none, null);
+    ui.text(c, if (granted) "Granted" else "Needed", .{ .size = 11.5, .color = if (granted) theme.success else theme.muted });
+}
+
 fn access(c: *ui.Context, a: *App, wide: bool) void {
     const k = if (wide) card(c).w(access_w) else card(c).wFull();
     defer k.end();
     eyebrow(c, "BEFORE YOU ROLL");
-    ui.text(c, "Screen access", .{ .size = 13, .weight = .semibold });
+    ui.text(c, "Permissions", .{ .size = 13, .weight = .semibold });
+
+    // Screen recording: required for capture.
+    {
+        const head = ui.div(c).row().wFull().gap(6).itemsCenter();
+        defer head.end();
+        ui.text(c, "Screen Recording", .{ .size = 12.5, .weight = .medium });
+        ui.spacer(c);
+        permissionLine(c, a.screen_access);
+    }
     if (a.screen_access) {
         ui.text(c, "nanoloom can record your screen. The window steps aside while you record.", .{ .size = 12, .color = theme.muted, .wrap = true });
-        return;
+    } else {
+        ui.text(c, "Allow nanoloom in System Settings, Privacy & Security, Screen & System Audio Recording, then check again. macOS may ask you to reopen the app.", .{ .size = 12, .color = theme.muted, .wrap = true });
+        const r = ui.div(c).row().wFull().gap(6).wrapRows(6);
+        defer r.end();
+        if (ui.button(c, "Allow Screen Access…", .{ .size = 12 }).clicked) a.requestAccess();
+        if (ui.button(c, "Open Settings…", .{ .variant = .ghost, .size = 12 }).clicked) a.openScreenRecordingSettings();
+        if (ui.button(c, "Check Again", .{ .variant = .ghost, .size = 12 }).clicked) a.reload();
     }
-    ui.text(c, "Allow nanoloom in System Settings, Privacy & Security, Screen & System Audio Recording, then check again. macOS may ask you to reopen the app.", .{ .size = 12, .color = theme.muted, .wrap = true });
-    const r = ui.div(c).row().gap(6);
-    defer r.end();
-    if (ui.button(c, "Allow Screen Access…", .{ .size = 12 }).clicked) a.requestAccess();
-    if (ui.button(c, "Check Again", .{ .variant = .ghost, .size = 12 }).clicked) a.reload();
+
+    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = theme.border }, .none, null);
+
+    // Accessibility: optional, enables control-level snapping in the region picker.
+    {
+        const head = ui.div(c).row().wFull().gap(6).itemsCenter();
+        defer head.end();
+        ui.text(c, "Accessibility", .{ .size = 12.5, .weight = .medium });
+        ui.spacer(c);
+        if (a.accessibility_access) ui.text(c, "Optional · granted", .{ .size = 11.5, .color = theme.success }) else ui.text(c, "Optional", .{ .size = 11.5, .color = theme.faint });
+    }
+    if (a.accessibility_access) {
+        ui.text(c, "The region picker can snap to buttons and controls inside windows. Pixel detection still works without it.", .{ .size = 12, .color = theme.muted, .wrap = true });
+    } else {
+        ui.text(c, "Allow nanoloom in System Settings, Privacy & Security, Accessibility. This lets the region picker snap to controls; window snapping and pixel detection work without it.", .{ .size = 12, .color = theme.muted, .wrap = true });
+        const r = ui.div(c).row().wFull().gap(6).wrapRows(6);
+        defer r.end();
+        if (ui.button(c, "Allow Accessibility…", .{ .size = 12 }).clicked) a.requestAccessibility();
+        if (ui.button(c, "Open Settings…", .{ .variant = .ghost, .size = 12 }).clicked) a.openAccessibilitySettings();
+        if (ui.button(c, "Check Again", .{ .variant = .ghost, .size = 12 }).clicked) a.reload();
+    }
 }
 
 fn after(c: *ui.Context) void {

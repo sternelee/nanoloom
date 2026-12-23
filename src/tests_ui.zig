@@ -413,3 +413,24 @@ test "region picker falls back to pixel visual detection without AX" {
     // The whole window remains the last, outermost tier.
     try std.testing.expectEqual(snap.Kind.window, a.region_candidates.items[a.region_candidates.items.len - 1].kind);
 }
+
+test "home shows screen recording and accessibility permission states" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    theme.apply(false);
+    var a = try App.init(gpa, io, "/tmp/nanoloom-test-permissions");
+    defer a.deinit();
+    a.screen_access = false;
+    a.accessibility_access = false;
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&a, view.view), .{ .width = 1240, .height = 820, .theme = theme.ui() });
+    defer t.deinit();
+    t.settle(0.2);
+    try std.testing.expect(t.hasText("Screen Recording") and t.hasText("Accessibility"));
+    try std.testing.expect(t.hasText("Allow Accessibility…"));
+    a.screen_access = true;
+    a.accessibility_access = true;
+    t.settle(0.1);
+    try std.testing.expect(t.containsText("Optional · granted"));
+    try std.testing.expect(!t.hasText("Allow Accessibility…"));
+}

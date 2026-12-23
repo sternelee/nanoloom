@@ -20,9 +20,25 @@ extern "c" fn dispatch_sync_f(queue: ?*anyopaque, ctx: ?*anyopaque, work: *const
 extern "c" fn getpid() c_int;
 extern "c" const SCStreamFrameInfoStatus: av.Object;
 
+extern "c" fn AXIsProcessTrusted() bool;
+extern "c" fn AXIsProcessTrustedWithOptions(options: ?*const anyopaque) bool;
+
 /// Whether this app may record the screen (no prompt).
 pub fn screenAccess() bool {
     return CGPreflightScreenCaptureAccess();
+}
+
+/// Whether this app can read other apps' accessibility trees (needed for
+/// control-level snapping in the region picker; pixel detection still works
+/// without it).
+pub fn accessibilityAccess() bool {
+    return AXIsProcessTrusted();
+}
+
+/// Asks macOS for Accessibility access (shows the system prompt once).
+pub fn requestAccessibility() bool {
+    const opts = av.dict(&.{objc.nsString("AXTrustedCheckOptionPrompt")}, &.{av.number(true)});
+    return AXIsProcessTrustedWithOptions(@ptrCast(opts));
 }
 
 /// Asks for screen access: only when the user asks (a button), never on launch.

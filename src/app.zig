@@ -88,6 +88,7 @@ pub const App = struct {
     display_count: usize = 0,
     display: usize = 0,
     screen_access: bool = false,
+    accessibility_access: bool = false,
     nanoapp: ?*nanoui.App = null,
     window: ?*nanoui.Window = null,
     /// The capture bar's window, and what it records.
@@ -175,6 +176,7 @@ pub const App = struct {
         a.display_count = capture.displays(&a.displays).len;
         a.display = @min(a.display, a.display_count -| 1);
         a.screen_access = capture.screenAccess();
+        a.accessibility_access = capture.accessibilityAccess();
     }
 
     pub fn redraw(a: *App) void {
@@ -531,6 +533,7 @@ pub const App = struct {
     pub fn openRegionPicker(a: *App) void {
         if (a.display_count == 0) return;
         const app = a.nanoapp orelse return;
+        a.accessibility_access = capture.accessibilityAccess();
         a.hideRegionGuide();
         if (a.bar) |b| b.hide();
         const idx = @min(a.display, a.display_count - 1);
@@ -944,5 +947,21 @@ pub const App = struct {
 
     pub fn requestAccess(a: *App) void {
         a.screen_access = capture.requestScreenAccess();
+        a.redraw();
+    }
+
+    pub fn requestAccessibility(a: *App) void {
+        a.accessibility_access = capture.requestAccessibility();
+        a.redraw();
+    }
+
+    pub fn openScreenRecordingSettings(a: *App) void {
+        _ = nanoui.shell.openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+        _ = a;
+    }
+
+    pub fn openAccessibilitySettings(a: *App) void {
+        _ = nanoui.shell.openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+        _ = a;
     }
 };
