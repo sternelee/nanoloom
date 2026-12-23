@@ -165,7 +165,7 @@ fn recording(c: *ui.Context, a: *App) void {
     if (a.recorder.state == .saving) return;
     const stop = ui.div(c).row().gap(8).itemsCenter().px(16).py(10).roundedFull().bg(theme.text).control();
     defer stop.end();
-    if (stop.clicked()) a.recorder.stop();
+    if (stop.clicked()) a.stopRecording();
     _ = c.leaf(.{ .width = .{ .px = 10 }, .height = .{ .px = 10 }, .radius = 2, .background = theme.background }, .none, null);
     ui.text(c, "Stop", .{ .size = 13, .weight = .semibold, .color = theme.background });
 }

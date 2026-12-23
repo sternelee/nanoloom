@@ -96,6 +96,21 @@ pub fn requestCamera(r: *Recorder) void {
 /// left in points in the primary screen's top-left coordinate space.
 pub const Display = struct { id: u32, x: f64 = 0, y: f64 = 0, width: f64, height: f64, scale: f64, main: bool };
 
+/// Converts an NSScreen frame (bottom-up from the primary screen's bottom)
+/// to the top-left coordinate space shared by ScreenCaptureKit, the overlay
+/// windows and the cursor.
+pub fn topLeftFrame(ns_x: f64, ns_y: f64, height: f64, primary_height: f64) [2]f64 {
+    return .{ ns_x, primary_height - (ns_y + height) };
+}
+
+/// The source rectangle inside an SCDisplay's frame for a capture region.
+pub fn regionSourceRect(rg: Region, display_frame: av.CGRect) av.CGRect {
+    return .{
+        .origin = .{ .x = rg.x - display_frame.origin.x, .y = rg.y - display_frame.origin.y },
+        .size = .{ .width = rg.w, .height = rg.h },
+    };
+}
+
 /// The displays, the main one first (NSScreen: no permission needed).
 pub fn displays(buf: []Display) []Display {
     const pool = objc.Pool.push();
@@ -114,10 +129,11 @@ pub fn displays(buf: []Display) []Display {
         const num = objc.msg(?av.Object, desc, "objectForKey:", .{objc.nsString("NSScreenNumber")}) orelse continue;
         const id: u32 = @intCast(objc.msg(c_uint, num, "unsignedIntValue", .{}));
         const f = objc.msg(av.CGRect, s, "frame", .{});
+        const tl = topLeftFrame(f.origin.x, f.origin.y, f.size.height, primary_height);
         buf[k] = .{
             .id = id,
-            .x = f.origin.x,
-            .y = primary_height - (f.origin.y + f.size.height),
+            .x = tl[0],
+            .y = tl[1],
             .width = f.size.width,
             .height = f.size.height,
             .scale = objc.msg(f64, s, "backingScaleFactor", .{}),
@@ -371,10 +387,7 @@ pub const Recorder = struct {
                 const d = find(content, "displays", "displayID", want.display.id) orelse return r.fail("That display isn't there any more.");
                 const df = objc.msg(av.CGRect, d, "frame", .{});
                 r.frame = .{ .origin = .{ .x = want.x, .y = want.y }, .size = .{ .width = want.w, .height = want.h } };
-                source_rect = .{
-                    .origin = .{ .x = want.x - df.origin.x, .y = want.y - df.origin.y },
-                    .size = .{ .width = want.w, .height = want.h },
-                };
+                source_rect = regionSourceRect(want, df);
                 scale = want.display.scale;
                 break :blk displayFilter(content, d);
             },
@@ -740,3 +753,22 @@ pub const Recorder = struct {
         r.notify();
     }
 };
+
+test "display frames convert to top-left and regions map into their display" {
+    const primary_h: f64 = 900;
+    // Primary: 1440×900 at NSScreen (0, 0) → top-left (0, 0).
+    try std.testing.expectEqual([2]f64{ 0, 0 }, topLeftFrame(0, 0, 900, primary_h));
+    // Display to the right, 1920×1080 bottom-aligned with the 900-tall
+    // primary: NSScreen (1440, 0) → top-left (1440, -180).
+    try std.testing.expectEqual([2]f64{ 1440, -180 }, topLeftFrame(1440, 0, 1080, primary_h));
+    // A display below the primary: NSScreen (0, -720) → top-left (0, 900).
+    try std.testing.expectEqual([2]f64{ 0, 900 }, topLeftFrame(0, -720, 720, primary_h));
+    // Region mapped into display's ScreenCaptureKit frame (top-left origin).
+    const d: Display = .{ .id = 2, .x = 1440, .y = -180, .width = 1920, .height = 1080, .scale = 2, .main = false };
+    const rg: Region = .{ .display = d, .x = 1640, .y = 20, .w = 400, .h = 300 };
+    const src = regionSourceRect(rg, .{ .origin = .{ .x = 1440, .y = -180 }, .size = .{ .width = 1920, .height = 1080 } });
+    try std.testing.expectEqual(@as(f64, 200), src.origin.x);
+    try std.testing.expectEqual(@as(f64, 200), src.origin.y);
+    try std.testing.expectEqual(@as(f64, 400), src.size.width);
+    try std.testing.expectEqual(@as(f64, 300), src.size.height);
+}

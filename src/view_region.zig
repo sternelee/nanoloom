@@ -75,3 +75,11 @@ pub fn view(a: *App, c: *ui.Context) void {
     defer hint.end();
     ui.text(c, "Drag to select a region · Esc cancels", .{ .size = 12.5, .weight = .medium, .color = ui.Color.white });
 }
+
+/// A click-through outline around the region while it records: only a
+/// 2-point amber border, the inside left clear.
+pub fn guide(a: *App, c: *ui.Context) void {
+    _ = a;
+    const root = ui.div(c).sizeFull().border(theme.accent).borderW(2).rounded(3);
+    defer root.end();
+}

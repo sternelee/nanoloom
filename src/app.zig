@@ -95,6 +95,9 @@ pub const App = struct {
     /// What the region picker chose, and the transparent overlay picking it.
     region: ?capture.Region = null,
     region_window: ?*nanoui.Window = null,
+    /// A thin border over the chosen region while it records, so the area
+    /// stays visible after the picker leaves.
+    region_guide: ?*nanoui.Window = null,
     region_pick_display: usize = 0,
     region_dragging: bool = false,
     region_from: [2]f32 = .{ 0, 0 },
@@ -509,6 +512,7 @@ pub const App = struct {
     pub fn openRegionPicker(a: *App) void {
         if (a.display_count == 0) return;
         const app = a.nanoapp orelse return;
+        a.hideRegionGuide();
         const idx = @min(a.display, a.display_count - 1);
         a.region_pick_display = idx;
         a.region_dragging = false;
@@ -568,7 +572,62 @@ pub const App = struct {
     pub fn cancelRegionPicker(a: *App) void {
         a.region_dragging = false;
         if (a.region_window) |w| w.hide();
+        a.hideRegionGuide();
         if (a.bar) |b| b.focus();
+        a.redrawAll();
+    }
+
+    /// Shows a click-through border over the recording region while capturing.
+    fn showRegionGuide(a: *App) void {
+        const rg = a.region orelse return;
+        const app = a.nanoapp orelse return;
+        if (a.region_guide == null) {
+            a.region_guide = app.newWindow(.{
+                .title = "nanoloom region",
+                .width = rg.w + 2,
+                .height = rg.h + 2,
+                .min_width = 1,
+                .min_height = 1,
+                .resizable = false,
+                .title_bar = .hidden,
+                .decorations = false,
+                .transparent = true,
+                .always_on_top = true,
+                .level = .screen_saver,
+                .skip_taskbar = true,
+                .ignores_mouse = true,
+                .visible = false,
+                .theme = @import("theme.zig").ui(),
+                .content = .{ .view = .init(a, @import("view_region.zig").guide) },
+            }) catch return;
+            if (a.region_guide) |gw| {
+                const objc = nanoui.objc;
+                if (gw.surface) |s| s.setTransparent(true);
+                objc.msg(void, gw.nswindow, "setOpaque:", .{objc.NO});
+                objc.msg(void, gw.nswindow, "setBackgroundColor:", .{objc.msg(objc.Object, objc.class("NSColor"), "clearColor", .{})});
+                objc.msg(void, gw.nswindow, "setHasShadow:", .{objc.NO});
+            }
+        }
+        if (a.region_guide) |gw| {
+            gw.setFrame(.{ .x = rg.x - 1, .y = rg.y - 1, .width = rg.w + 2, .height = rg.h + 2 });
+            gw.show();
+            gw.redraw();
+        }
+    }
+
+    pub fn hideRegionGuide(a: *App) void {
+        // Close, not just hide: after a take the guide must leave the
+        // window server completely, not linger as a hidden window.
+        if (a.region_guide) |w| {
+            w.close();
+            a.region_guide = null;
+        }
+    }
+
+    /// Stops the recording; the region guide goes as capturing ends.
+    pub fn stopRecording(a: *App) void {
+        a.hideRegionGuide();
+        a.recorder.stop();
         a.redrawAll();
     }
 
@@ -604,6 +663,7 @@ pub const App = struct {
     /// Puts the bar away; the main window comes back.
     pub fn closeBar(a: *App) void {
         if (a.recorder.state == .recording or a.recorder.state == .saving) return;
+        a.hideRegionGuide();
         if (a.bar) |b| b.hide();
         if (a.window) |w| w.focus();
     }
@@ -624,6 +684,7 @@ pub const App = struct {
             a.openRegionPicker();
             return;
         }
+        a.hideRegionGuide();
         a.bar_mode = mode;
         if (mode == .window) a.recorder.listWindows();
         a.sizeBar();
@@ -666,15 +727,18 @@ pub const App = struct {
                 a.screen_access = true;
                 a.rec_started = @import("av.zig").CACurrentMediaTime();
                 a.sizeBar();
+                if (a.bar_mode == .region and a.region != null) a.showRegionGuide();
                 nanoui.App.after(1000, a, tick);
             },
             .idle => if (a.recorder.pending == .start) {
                 // Saved: the bar goes, the take opens in the editor.
+                a.hideRegionGuide();
                 if (a.bar) |b| b.hide();
                 a.reload();
                 if (a.window) |w| w.focus();
                 a.open(a.recorder.dir);
             },
+            .failed => a.hideRegionGuide(),
             else => {},
         }
         a.redrawAll();
