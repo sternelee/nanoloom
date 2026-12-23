@@ -1,7 +1,7 @@
 const std = @import("std");
 
 /// What recording and encoding use, beyond what nanoui links.
-const frameworks = [_][]const u8{ "AVFoundation", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "Speech", "CoreGraphics", "AppKit" };
+const frameworks = [_][]const u8{ "AVFoundation", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "Speech", "CoreGraphics", "AppKit", "ApplicationServices" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});

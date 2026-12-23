@@ -10,6 +10,7 @@ const App = @import("app.zig").App;
 const view = @import("view.zig");
 const theme = @import("theme.zig");
 const testvideo = @import("testvideo.zig");
+const snap = @import("snap.zig");
 
 test "the library, the editor, a split and an export, through the views" {
     const gpa = std.testing.allocator;
@@ -296,7 +297,7 @@ test "the region picker drags a clear rectangle and maps it to the display" {
     try t.init(gpa, .init(&a, @import("view_region.zig").view), .{ .width = 400, .height = 300, .theme = theme.ui() });
     defer t.deinit();
     t.settle(0.1);
-    try std.testing.expect(t.containsText("Drag to select a region"));
+    try std.testing.expect(t.containsText("Hover to snap"));
     t.drag(50, 40, 250, 180);
     t.settle(0.1);
     const rg = a.region orelse return error.NoRegion;
@@ -307,4 +308,61 @@ test "the region picker drags a clear rectangle and maps it to the display" {
     try std.testing.expectApproxEqAbs(@as(f64, 140), rg.h, 1e-6);
     try std.testing.expectEqual(@as(@TypeOf(a.bar_mode), .region), a.bar_mode);
     try t.screenshot("/tmp/nanoloom-region-picker.png");
+}
+
+test "region picker snaps to a hovered window and click accepts it" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    theme.apply(false);
+    var a = try App.init(gpa, io, "/tmp/nanoloom-test-region-snap");
+    defer a.deinit();
+    a.displays[0] = .{ .id = 7, .x = 100, .y = 50, .width = 400, .height = 300, .scale = 2, .main = true };
+    a.display_count = 1;
+    a.region_pick_display = 0;
+    a.region_snap.deinit();
+    var wins = try gpa.alloc(snap.Window, 1);
+    wins[0] = .{ .id = 55, .pid = 999999, .layer = 0, .rect = .{ .x = 150, .y = 90, .w = 200, .h = 140 }, .owner = try gpa.dupe(u8, "Test") };
+    a.region_snap = .{ .gpa = gpa, .windows = wins };
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&a, @import("view_region.zig").view), .{ .width = 400, .height = 300, .theme = theme.ui() });
+    defer t.deinit();
+    t.moveTo(100, 100);
+    t.settle(0.05);
+    const sn = a.currentRegionSnap() orelse return error.NoSnap;
+    try std.testing.expectApproxEqAbs(@as(f64, 50), sn.x, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 40), sn.y, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 200), sn.w, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 140), sn.h, 1e-6);
+    try t.screenshot("/tmp/nanoloom-region-snap.png");
+    t.click(100, 100);
+    t.settle(0.1);
+    const rg = a.region orelse return error.NoRegion;
+    try std.testing.expectApproxEqAbs(@as(f64, 150), rg.x, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 90), rg.y, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 200), rg.w, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 140), rg.h, 1e-6);
+}
+
+test "region snap tiers step from control to enclosing window" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    theme.apply(false);
+    var a = try App.init(gpa, io, "/tmp/nanoloom-test-region-tiers");
+    defer a.deinit();
+    a.displays[0] = .{ .id = 7, .x = 100, .y = 50, .width = 400, .height = 300, .scale = 2, .main = true };
+    a.display_count = 1;
+    a.region_pick_display = 0;
+    a.region_candidates.append(gpa, .{ .rect = .{ .x = 150, .y = 90, .w = 80, .h = 30 }, .kind = .control }) catch {};
+    a.region_candidates.append(gpa, .{ .rect = .{ .x = 150, .y = 90, .w = 200, .h = 140 }, .kind = .window }) catch {};
+    a.region_snap_index = 0;
+    const first = a.currentRegionSnap().?;
+    try std.testing.expectApproxEqAbs(@as(f64, 50), first.x, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 80), first.w, 1e-6);
+    a.stepRegionSnap(1);
+    try std.testing.expectEqual(@as(usize, 1), a.region_snap_index);
+    const r = a.currentRegionSnap().?;
+    try std.testing.expectApproxEqAbs(@as(f64, 50), r.x, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 200), r.w, 1e-6);
+    a.stepRegionSnap(1);
+    try std.testing.expectEqual(@as(usize, 0), a.region_snap_index);
 }

@@ -16,6 +16,7 @@ const s3_mod = @import("s3.zig");
 const subtitles = @import("subtitles.zig");
 const transcribe = @import("transcribe.zig");
 const audio = @import("audio.zig");
+const snap = @import("snap.zig");
 const ui = nanoui.ui;
 
 extern "c" fn time(t: ?*i64) i64;
@@ -100,8 +101,18 @@ pub const App = struct {
     region_guide: ?*nanoui.Window = null,
     region_pick_display: usize = 0,
     region_dragging: bool = false,
+    region_moved: bool = false,
     region_from: [2]f32 = .{ 0, 0 },
     region_to: [2]f32 = .{ 0, 0 },
+    /// Smart snapping: the frozen window list, the hovered window's
+    /// candidate rectangles (innermost control first, window last), the
+    /// active tier, and the last query point for caching.
+    region_snap: snap.Snapshot,
+    region_candidates: std.ArrayList(snap.Candidate) = .empty,
+    region_snap_index: usize = 0,
+    region_snap_window: u32 = 0,
+    region_snap_manual: bool = false,
+    region_snap_last: [2]f32 = .{ -1e9, -1e9 },
     /// When recording started (host time), for the bar's clock.
     rec_started: f64 = 0,
 
@@ -115,6 +126,7 @@ pub const App = struct {
             .arena = .init(gpa),
             .art = .{ .gpa = gpa },
             .recorder = .{ .gpa = gpa, .io = io },
+            .region_snap = .{ .gpa = gpa },
         };
         a.s3 = s3_mod.Config.load(gpa, io, home) catch try s3_mod.Config.init(gpa);
         a.reload();
@@ -139,6 +151,8 @@ pub const App = struct {
         a.freeThumbs();
         for (a.wall_thumbs) |w| if (w) |pic| a.gpa.free(pic.bgra);
         a.recorder.deinit();
+        a.region_snap.deinit();
+        a.region_candidates.deinit(a.gpa);
         a.art.deinit();
         a.arena.deinit();
         a.gpa.free(a.library_dir);
@@ -516,6 +530,14 @@ pub const App = struct {
         const idx = @min(a.display, a.display_count - 1);
         a.region_pick_display = idx;
         a.region_dragging = false;
+        a.region_moved = false;
+        a.region_snap.deinit();
+        a.region_snap = snap.capture(a.gpa);
+        a.region_candidates.clearRetainingCapacity();
+        a.region_snap_index = 0;
+        a.region_snap_window = 0;
+        a.region_snap_manual = false;
+        a.region_snap_last = .{ -1e9, -1e9 };
         const d = a.displays[idx];
         if (a.region_window == null) {
             a.region_window = app.newWindow(.{
@@ -554,6 +576,84 @@ pub const App = struct {
         a.redraw();
     }
 
+    /// Refreshes the snap candidates for the cursor at picker-local `x`, `y`.
+    pub fn refreshRegionSnap(a: *App, x: f32, y: f32) void {
+        if (a.region_pick_display >= a.display_count) return;
+        const d = a.displays[a.region_pick_display];
+        const gx = d.x + x;
+        const gy = d.y + y;
+        const display_rect: snap.Rect = .{ .x = d.x, .y = d.y, .w = d.width, .h = d.height };
+        const win = a.region_snap.windowAt(gx, gy, display_rect) orelse {
+            a.region_candidates.clearRetainingCapacity();
+            a.region_snap_window = 0;
+            a.region_snap_index = 0;
+            a.region_snap_last = .{ x, y };
+            return;
+        };
+        const same_window = a.region_snap_window == win.id;
+        const moved = @abs(a.region_snap_last[0] - x) > 1 or @abs(a.region_snap_last[1] - y) > 1;
+        // Once the user scrolled to a tier, keep that tier while the cursor
+        // stays near the same spot (MSnip's manual tier anchor).
+        if (same_window and a.region_snap_manual and a.region_candidates.items.len > 0 and
+            @abs(a.region_snap_last[0] - x) <= 14 and @abs(a.region_snap_last[1] - y) <= 14) return;
+        const stale = !same_window or moved or a.region_candidates.items.len == 0;
+        if (!stale) return;
+        if (!same_window or @abs(a.region_snap_last[0] - x) > 14 or @abs(a.region_snap_last[1] - y) > 14) {
+            a.region_snap_manual = false;
+        }
+        a.region_snap_window = win.id;
+        a.region_snap_last = .{ x, y };
+        a.region_candidates.clearRetainingCapacity();
+        const bounds = win.rect.intersection(display_rect) orelse win.rect;
+        const controls = snap.controlRects(a.gpa, win.pid, .{ gx, gy }, bounds) catch &.{};
+        defer if (controls.len > 0) a.gpa.free(controls);
+        for (controls) |r| {
+            const clipped = r.intersection(display_rect) orelse continue;
+            if (clipped.area() < 64) continue;
+            a.region_candidates.append(a.gpa, .{ .rect = clipped, .kind = .control }) catch break;
+        }
+        const window_rect = win.rect.intersection(display_rect) orelse return;
+        if (a.region_candidates.items.len == 0 or !a.region_candidates.items[a.region_candidates.items.len - 1].rect.same(window_rect, 1)) {
+            a.region_candidates.append(a.gpa, .{ .rect = window_rect, .kind = .window }) catch {};
+        }
+        if (!a.region_snap_manual) a.region_snap_index = 0;
+    }
+
+    pub fn clearRegionSnap(a: *App) void {
+        a.region_candidates.clearRetainingCapacity();
+        a.region_snap_window = 0;
+        a.region_snap_manual = false;
+        a.region_snap_index = 0;
+        a.region_snap_last = .{ -1e9, -1e9 };
+    }
+
+    /// The highlighted candidate, in picker-local coordinates.
+    pub fn currentRegionSnap(a: *const App) ?snap.Rect {
+        if (a.region_candidates.items.len == 0 or a.region_pick_display >= a.display_count) return null;
+        const idx = @min(a.region_snap_index, a.region_candidates.items.len - 1);
+        const r = a.region_candidates.items[idx].rect;
+        const d = a.displays[a.region_pick_display];
+        return .{ .x = r.x - d.x, .y = r.y - d.y, .w = r.w, .h = r.h };
+    }
+
+    /// Steps through the candidate tiers: scroll or arrow keys move from a
+    /// control to its enclosing control and finally the whole window.
+    pub fn stepRegionSnap(a: *App, delta: i32) void {
+        const n = a.region_candidates.items.len;
+        if (n == 0) return;
+        const i: i32 = @intCast(a.region_snap_index);
+        a.region_snap_index = @intCast(@mod(i + delta, @as(i32, @intCast(n))));
+        a.region_snap_manual = true;
+        a.redraw();
+    }
+
+    /// Takes the highlighted candidate as the recording region.
+    pub fn acceptRegionSnap(a: *App) bool {
+        const r = a.currentRegionSnap() orelse return false;
+        a.finishRegion(r.x, r.y, r.w, r.h);
+        return true;
+    }
+
     /// A valid drag finished: keep the region, show the bar in Region mode.
     pub fn finishRegion(a: *App, x_local: f64, y_local: f64, w: f64, h: f64) void {
         if (a.region_pick_display >= a.display_count) {
@@ -564,6 +664,8 @@ pub const App = struct {
         a.region = .{ .display = d, .x = d.x + x_local, .y = d.y + y_local, .w = w, .h = h };
         a.bar_mode = .region;
         a.region_dragging = false;
+        a.region_moved = false;
+        a.clearRegionSnap();
         if (a.region_window) |rw| rw.hide();
         if (a.bar) |b| b.focus();
         a.redrawAll();
@@ -571,6 +673,8 @@ pub const App = struct {
 
     pub fn cancelRegionPicker(a: *App) void {
         a.region_dragging = false;
+        a.region_moved = false;
+        a.clearRegionSnap();
         if (a.region_window) |w| w.hide();
         a.hideRegionGuide();
         if (a.bar) |b| b.focus();
